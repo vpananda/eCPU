@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState, useMemo } from "react";
-import { View, Text, StyleSheet, FlatList, TouchableOpacity, ActivityIndicator, Modal, TextInput } from "react-native";
+import { View, Text, StyleSheet, FlatList, TouchableOpacity, ActivityIndicator, Modal, TextInput, KeyboardAvoidingView, Platform, ScrollView } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter, useFocusEffect } from "expo-router";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
@@ -8,7 +8,6 @@ import { useAuth } from "@/src/auth";
 import { Picker } from "@/src/components/Picker";
 import Calendar from "@/src/components/Calendar";
 import { colors, radius, shadow, spacing } from "@/src/theme";
-import { ScrollView } from "react-native";
 
 const CAT_ICONS: Record<string, string> = {
   Electricity: "lightning-bolt", Diesel: "gas-station", "Machine Maintenance": "wrench",
@@ -273,7 +272,10 @@ export default function ExpensesScreen() {
         transparent
         onRequestClose={() => setPickerOpen(false)}
       >
-        <View style={styles.dateModalBg}>
+        <KeyboardAvoidingView
+          behavior={Platform.OS === "ios" ? "padding" : "height"}
+          style={styles.dateModalBg}
+        >
           <View style={styles.pickerSheet}>
             <View style={styles.pickerSheetHandle} />
             <Text style={styles.pickerSheetTitle}>Select Date Range</Text>
@@ -330,7 +332,7 @@ export default function ExpensesScreen() {
               </TouchableOpacity>
             </View>
           </View>
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
 
       {/* Ledger Details Modal */}

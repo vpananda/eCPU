@@ -1683,8 +1683,11 @@ export default function PaymentsScreen() {
         transparent
         onRequestClose={() => setEditingPayment(null)}
       >
-        <View style={styles.dateModalBg}>
-          <View style={styles.editSheet}>
+        <KeyboardAvoidingView
+          behavior={Platform.OS === "ios" ? "padding" : "height"}
+          style={styles.dateModalBg}
+        >
+          <View style={[styles.editSheet, { maxHeight: "90%" }]}>
             <View style={styles.pickerSheetHandle} />
             <Text style={styles.pickerSheetTitle}>Edit Payment</Text>
             {editingPayment && (
@@ -1693,80 +1696,87 @@ export default function PaymentsScreen() {
               </Text>
             )}
 
-            <Text style={styles.editFieldLabel}>Amount (₹) *</Text>
-            <TextInput
-              style={styles.editInput}
-              keyboardType="decimal-pad"
-              value={editAmount}
-              onChangeText={setEditAmount}
-              placeholder="0.00"
-              placeholderTextColor={colors.textLight}
-            />
+            <ScrollView
+              showsVerticalScrollIndicator={false}
+              keyboardShouldPersistTaps="handled"
+              automaticallyAdjustKeyboardInsets={Platform.OS === "ios"}
+              contentContainerStyle={{ paddingBottom: 24 }}
+            >
+              <Text style={styles.editFieldLabel}>Amount (₹) *</Text>
+              <TextInput
+                style={styles.editInput}
+                keyboardType="decimal-pad"
+                value={editAmount}
+                onChangeText={setEditAmount}
+                placeholder="0.00"
+                placeholderTextColor={colors.textLight}
+              />
 
-            <Text style={styles.editFieldLabel}>Payment Mode *</Text>
-            <View style={styles.modeRow}>
-              {MODES.map(m => (
+              <Text style={styles.editFieldLabel}>Payment Mode *</Text>
+              <View style={styles.modeRow}>
+                {MODES.map(m => (
+                  <TouchableOpacity
+                    key={m}
+                    style={[styles.modeButton, editMode === m && styles.modeButtonActive]}
+                    onPress={() => setEditMode(m)}
+                  >
+                    <Text style={[styles.modeButtonText, editMode === m && styles.modeButtonTextActive]}>
+                      {m}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+
+              <Text style={styles.editFieldLabel}>Payment Date (YYYY-MM-DD)</Text>
+              <TextInput
+                style={styles.editInput}
+                value={editDate}
+                onChangeText={setEditDate}
+                placeholder="YYYY-MM-DD"
+                placeholderTextColor={colors.textLight}
+              />
+
+              <Text style={styles.editFieldLabel}>Remarks / Reference No.</Text>
+              <TextInput
+                style={styles.editInput}
+                value={editRemarks}
+                onChangeText={setEditRemarks}
+                placeholder="e.g. Ledger folio #, UPI ref, Cheque #"
+                placeholderTextColor={colors.textLight}
+              />
+
+              <View style={styles.editActions}>
+                {user?.role === "Admin" && (
+                  <TouchableOpacity
+                    style={styles.deleteBtn}
+                    onPress={handleDeletePayment}
+                    disabled={savingEdit}
+                  >
+                    <MaterialCommunityIcons name="trash-can-outline" size={20} color="#D32F2F" />
+                  </TouchableOpacity>
+                )}
                 <TouchableOpacity
-                  key={m}
-                  style={[styles.modeButton, editMode === m && styles.modeButtonActive]}
-                  onPress={() => setEditMode(m)}
-                >
-                  <Text style={[styles.modeButtonText, editMode === m && styles.modeButtonTextActive]}>
-                    {m}
-                  </Text>
-                </TouchableOpacity>
-              ))}
-            </View>
-
-            <Text style={styles.editFieldLabel}>Payment Date (YYYY-MM-DD)</Text>
-            <TextInput
-              style={styles.editInput}
-              value={editDate}
-              onChangeText={setEditDate}
-              placeholder="YYYY-MM-DD"
-              placeholderTextColor={colors.textLight}
-            />
-
-            <Text style={styles.editFieldLabel}>Remarks / Reference No.</Text>
-            <TextInput
-              style={styles.editInput}
-              value={editRemarks}
-              onChangeText={setEditRemarks}
-              placeholder="e.g. Ledger folio #, UPI ref, Cheque #"
-              placeholderTextColor={colors.textLight}
-            />
-
-            <View style={styles.editActions}>
-              {user?.role === "Admin" && (
-                <TouchableOpacity
-                  style={styles.deleteBtn}
-                  onPress={handleDeletePayment}
+                  style={styles.cancelBtn}
+                  onPress={() => setEditingPayment(null)}
                   disabled={savingEdit}
                 >
-                  <MaterialCommunityIcons name="trash-can-outline" size={20} color="#D32F2F" />
+                  <Text style={styles.cancelBtnText}>Cancel</Text>
                 </TouchableOpacity>
-              )}
-              <TouchableOpacity
-                style={styles.cancelBtn}
-                onPress={() => setEditingPayment(null)}
-                disabled={savingEdit}
-              >
-                <Text style={styles.cancelBtnText}>Cancel</Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={styles.saveBtn}
-                onPress={handleSaveEdit}
-                disabled={savingEdit}
-              >
-                {savingEdit ? (
-                  <ActivityIndicator color="#fff" size="small" />
-                ) : (
-                  <Text style={styles.saveBtnText}>Save Changes</Text>
-                )}
-              </TouchableOpacity>
-            </View>
+                <TouchableOpacity
+                  style={styles.saveBtn}
+                  onPress={handleSaveEdit}
+                  disabled={savingEdit}
+                >
+                  {savingEdit ? (
+                    <ActivityIndicator color="#fff" size="small" />
+                  ) : (
+                    <Text style={styles.saveBtnText}>Save Changes</Text>
+                  )}
+                </TouchableOpacity>
+              </View>
+            </ScrollView>
           </View>
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
 
       {/* Edit Expense Modal */}
@@ -1776,8 +1786,11 @@ export default function PaymentsScreen() {
         transparent
         onRequestClose={() => setEditingExpense(null)}
       >
-        <View style={styles.dateModalBg}>
-          <View style={styles.editSheet}>
+        <KeyboardAvoidingView
+          behavior={Platform.OS === "ios" ? "padding" : "height"}
+          style={styles.dateModalBg}
+        >
+          <View style={[styles.editSheet, { maxHeight: "90%" }]}>
             <View style={styles.pickerSheetHandle} />
             <Text style={styles.pickerSheetTitle}>Edit Expense Voucher</Text>
             {editingExpense && (
@@ -1786,171 +1799,178 @@ export default function PaymentsScreen() {
               </Text>
             )}
 
-            <Text style={styles.editFieldLabel}>Amount (₹) *</Text>
-            <TextInput
-              style={styles.editInput}
-              keyboardType="decimal-pad"
-              value={editExpenseAmount}
-              onChangeText={setEditExpenseAmount}
-              placeholder="0.00"
-              placeholderTextColor={colors.textLight}
-            />
+            <ScrollView
+              showsVerticalScrollIndicator={false}
+              keyboardShouldPersistTaps="handled"
+              automaticallyAdjustKeyboardInsets={Platform.OS === "ios"}
+              contentContainerStyle={{ paddingBottom: 24 }}
+            >
+              <Text style={styles.editFieldLabel}>Amount (₹) *</Text>
+              <TextInput
+                style={styles.editInput}
+                keyboardType="decimal-pad"
+                value={editExpenseAmount}
+                onChangeText={setEditExpenseAmount}
+                placeholder="0.00"
+                placeholderTextColor={colors.textLight}
+              />
 
-            <Text style={styles.editFieldLabel}>Expense Category / Ledger *</Text>
-            <View style={styles.dropdownWrapper}>
-              <TouchableOpacity
-                style={[
-                  styles.dropdownTrigger,
-                  categoryDropdownOpen && styles.dropdownTriggerActive,
-                ]}
-                onPress={() => setCategoryDropdownOpen(!categoryDropdownOpen)}
-                activeOpacity={0.8}
-              >
-                <View style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 8 }}>
-                  <MaterialCommunityIcons name="book-open-outline" size={17} color={colors.primary} />
-                  <Text style={styles.dropdownTriggerText}>
-                    {editExpenseCategory || "Select Category / Ledger..."}
-                  </Text>
-                </View>
-                <MaterialCommunityIcons
-                  name={categoryDropdownOpen ? "chevron-up" : "chevron-down"}
-                  size={20}
-                  color={colors.textMuted}
-                />
-              </TouchableOpacity>
-
-              {categoryDropdownOpen && (
-                <View style={styles.dropdownMenu}>
-                  {/* Search Filter */}
-                  <View style={styles.dropdownSearchRow}>
-                    <MaterialCommunityIcons name="magnify" size={16} color={colors.textMuted} />
-                    <TextInput
-                      style={styles.dropdownSearchInput}
-                      placeholder="Type to search ledger category..."
-                      placeholderTextColor={colors.textLight}
-                      value={categorySearchQuery}
-                      onChangeText={setCategorySearchQuery}
-                      autoFocus
-                    />
-                    {categorySearchQuery ? (
-                      <TouchableOpacity onPress={() => setCategorySearchQuery("")}>
-                        <MaterialCommunityIcons name="close-circle" size={16} color={colors.textMuted} />
-                      </TouchableOpacity>
-                    ) : null}
-                  </View>
-
-                  {/* Scrollable Category Options */}
-                  <ScrollView
-                    style={{ maxHeight: 180 }}
-                    nestedScrollEnabled
-                    keyboardShouldPersistTaps="handled"
-                    showsVerticalScrollIndicator={true}
-                  >
-                    {filteredCategories.map(cat => {
-                      const isSelected = editExpenseCategory === cat;
-                      return (
-                        <TouchableOpacity
-                          key={cat}
-                          style={[styles.dropdownItem, isSelected && styles.dropdownItemSelected]}
-                          onPress={() => {
-                            setEditExpenseCategory(cat);
-                            setCategoryDropdownOpen(false);
-                            setCategorySearchQuery("");
-                          }}
-                          activeOpacity={0.7}
-                        >
-                          <Text style={[styles.dropdownItemText, isSelected && styles.dropdownItemTextSelected]}>
-                            {cat}
-                          </Text>
-                          {isSelected && (
-                            <MaterialCommunityIcons name="check-circle" size={16} color={colors.primary} />
-                          )}
-                        </TouchableOpacity>
-                      );
-                    })}
-                    {filteredCategories.length === 0 && (
-                      <View style={{ padding: 12, alignItems: "center" }}>
-                        <Text style={{ fontSize: 12, color: colors.textMuted }}>No matching ledger category found</Text>
-                      </View>
-                    )}
-                  </ScrollView>
-                </View>
-              )}
-            </View>
-
-            <Text style={styles.editFieldLabel}>Payment Mode *</Text>
-            <View style={styles.modeRow}>
-              {["Cash", "UPI", "Bank"].map(m => (
+              <Text style={styles.editFieldLabel}>Expense Category / Ledger *</Text>
+              <View style={styles.dropdownWrapper}>
                 <TouchableOpacity
-                  key={m}
-                  style={[styles.modeButton, editExpenseMode === m && styles.modeButtonActive]}
-                  onPress={() => setEditExpenseMode(m)}
+                  style={[
+                    styles.dropdownTrigger,
+                    categoryDropdownOpen && styles.dropdownTriggerActive,
+                  ]}
+                  onPress={() => setCategoryDropdownOpen(!categoryDropdownOpen)}
+                  activeOpacity={0.8}
                 >
-                  <Text style={[styles.modeButtonText, editExpenseMode === m && styles.modeButtonTextActive]}>
-                    {m}
-                  </Text>
+                  <View style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 8 }}>
+                    <MaterialCommunityIcons name="book-open-outline" size={17} color={colors.primary} />
+                    <Text style={styles.dropdownTriggerText}>
+                      {editExpenseCategory || "Select Category / Ledger..."}
+                    </Text>
+                  </View>
+                  <MaterialCommunityIcons
+                    name={categoryDropdownOpen ? "chevron-up" : "chevron-down"}
+                    size={20}
+                    color={colors.textMuted}
+                  />
                 </TouchableOpacity>
-              ))}
-            </View>
 
-            <Text style={styles.editFieldLabel}>Expense Date (YYYY-MM-DD)</Text>
-            <TextInput
-              style={styles.editInput}
-              value={editExpenseDate}
-              onChangeText={setEditExpenseDate}
-              placeholder="YYYY-MM-DD"
-              placeholderTextColor={colors.textLight}
-            />
+                {categoryDropdownOpen && (
+                  <View style={styles.dropdownMenu}>
+                    {/* Search Filter */}
+                    <View style={styles.dropdownSearchRow}>
+                      <MaterialCommunityIcons name="magnify" size={16} color={colors.textMuted} />
+                      <TextInput
+                        style={styles.dropdownSearchInput}
+                        placeholder="Type to search ledger category..."
+                        placeholderTextColor={colors.textLight}
+                        value={categorySearchQuery}
+                        onChangeText={setCategorySearchQuery}
+                        autoFocus
+                      />
+                      {categorySearchQuery ? (
+                        <TouchableOpacity onPress={() => setCategorySearchQuery("")}>
+                          <MaterialCommunityIcons name="close-circle" size={16} color={colors.textMuted} />
+                        </TouchableOpacity>
+                      ) : null}
+                    </View>
 
-            <Text style={styles.editFieldLabel}>Vendor / Payee</Text>
-            <TextInput
-              style={styles.editInput}
-              value={editExpenseVendor}
-              onChangeText={setEditExpenseVendor}
-              placeholder="e.g. EB Office, Indian Oil, Contractor Name"
-              placeholderTextColor={colors.textLight}
-            />
+                    {/* Scrollable Category Options */}
+                    <ScrollView
+                      style={{ maxHeight: 180 }}
+                      nestedScrollEnabled
+                      keyboardShouldPersistTaps="handled"
+                      showsVerticalScrollIndicator={true}
+                    >
+                      {filteredCategories.map(cat => {
+                        const isSelected = editExpenseCategory === cat;
+                        return (
+                          <TouchableOpacity
+                            key={cat}
+                            style={[styles.dropdownItem, isSelected && styles.dropdownItemSelected]}
+                            onPress={() => {
+                              setEditExpenseCategory(cat);
+                              setCategoryDropdownOpen(false);
+                              setCategorySearchQuery("");
+                            }}
+                            activeOpacity={0.7}
+                          >
+                            <Text style={[styles.dropdownItemText, isSelected && styles.dropdownItemTextSelected]}>
+                              {cat}
+                            </Text>
+                            {isSelected && (
+                              <MaterialCommunityIcons name="check-circle" size={16} color={colors.primary} />
+                            )}
+                          </TouchableOpacity>
+                        );
+                      })}
+                      {filteredCategories.length === 0 && (
+                        <View style={{ padding: 12, alignItems: "center" }}>
+                          <Text style={{ fontSize: 12, color: colors.textMuted }}>No matching ledger category found</Text>
+                        </View>
+                      )}
+                    </ScrollView>
+                  </View>
+                )}
+              </View>
 
-            <Text style={styles.editFieldLabel}>Remarks / Description</Text>
-            <TextInput
-              style={styles.editInput}
-              value={editExpenseRemarks}
-              onChangeText={setEditExpenseRemarks}
-              placeholder="e.g. 50L diesel for dryer, machine belt repair"
-              placeholderTextColor={colors.textLight}
-            />
+              <Text style={styles.editFieldLabel}>Payment Mode *</Text>
+              <View style={styles.modeRow}>
+                {["Cash", "UPI", "Bank"].map(m => (
+                  <TouchableOpacity
+                    key={m}
+                    style={[styles.modeButton, editExpenseMode === m && styles.modeButtonActive]}
+                    onPress={() => setEditExpenseMode(m)}
+                  >
+                    <Text style={[styles.modeButtonText, editExpenseMode === m && styles.modeButtonTextActive]}>
+                      {m}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
 
-            <View style={styles.editActions}>
-              {user?.role === "Admin" && (
+              <Text style={styles.editFieldLabel}>Expense Date (YYYY-MM-DD)</Text>
+              <TextInput
+                style={styles.editInput}
+                value={editExpenseDate}
+                onChangeText={setEditExpenseDate}
+                placeholder="YYYY-MM-DD"
+                placeholderTextColor={colors.textLight}
+              />
+
+              <Text style={styles.editFieldLabel}>Vendor / Payee</Text>
+              <TextInput
+                style={styles.editInput}
+                value={editExpenseVendor}
+                onChangeText={setEditExpenseVendor}
+                placeholder="e.g. EB Office, Indian Oil, Contractor Name"
+                placeholderTextColor={colors.textLight}
+              />
+
+              <Text style={styles.editFieldLabel}>Remarks / Description</Text>
+              <TextInput
+                style={styles.editInput}
+                value={editExpenseRemarks}
+                onChangeText={setEditExpenseRemarks}
+                placeholder="e.g. 50L diesel for dryer, machine belt repair"
+                placeholderTextColor={colors.textLight}
+              />
+
+              <View style={styles.editActions}>
+                {user?.role === "Admin" && (
+                  <TouchableOpacity
+                    style={styles.deleteBtn}
+                    onPress={handleDeleteExpense}
+                    disabled={savingExpenseEdit}
+                  >
+                    <MaterialCommunityIcons name="trash-can-outline" size={20} color="#D32F2F" />
+                  </TouchableOpacity>
+                )}
                 <TouchableOpacity
-                  style={styles.deleteBtn}
-                  onPress={handleDeleteExpense}
+                  style={styles.cancelBtn}
+                  onPress={() => setEditingExpense(null)}
                   disabled={savingExpenseEdit}
                 >
-                  <MaterialCommunityIcons name="trash-can-outline" size={20} color="#D32F2F" />
+                  <Text style={styles.cancelBtnText}>Cancel</Text>
                 </TouchableOpacity>
-              )}
-              <TouchableOpacity
-                style={styles.cancelBtn}
-                onPress={() => setEditingExpense(null)}
-                disabled={savingExpenseEdit}
-              >
-                <Text style={styles.cancelBtnText}>Cancel</Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={styles.saveBtn}
-                onPress={handleSaveExpenseEdit}
-                disabled={savingExpenseEdit}
-              >
-                {savingExpenseEdit ? (
-                  <ActivityIndicator color="#fff" size="small" />
-                ) : (
-                  <Text style={styles.saveBtnText}>Save Changes</Text>
-                )}
-              </TouchableOpacity>
-            </View>
+                <TouchableOpacity
+                  style={styles.saveBtn}
+                  onPress={handleSaveExpenseEdit}
+                  disabled={savingExpenseEdit}
+                >
+                  {savingExpenseEdit ? (
+                    <ActivityIndicator color="#fff" size="small" />
+                  ) : (
+                    <Text style={styles.saveBtnText}>Save Changes</Text>
+                  )}
+                </TouchableOpacity>
+              </View>
+            </ScrollView>
           </View>
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
 
       {/* Record Cash Transfer Modal (Company Inflow / Bank Deposit) */}
@@ -1961,7 +1981,7 @@ export default function PaymentsScreen() {
         onRequestClose={() => setTransferModalOpen(false)}
       >
         <KeyboardAvoidingView
-          behavior={Platform.OS === "ios" ? "padding" : undefined}
+          behavior={Platform.OS === "ios" ? "padding" : "height"}
           style={styles.dateModalBg}
         >
           <View style={[styles.editSheet, { maxHeight: "90%" }]}>
@@ -2020,7 +2040,12 @@ export default function PaymentsScreen() {
               </TouchableOpacity>
             </View>
 
-            <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 20 }}>
+            <ScrollView
+              showsVerticalScrollIndicator={false}
+              keyboardShouldPersistTaps="handled"
+              automaticallyAdjustKeyboardInsets={Platform.OS === "ios"}
+              contentContainerStyle={{ paddingBottom: 32 }}
+            >
               {/* Branch Selector */}
               {branches && branches.length > 1 && (
                 <>
@@ -2186,7 +2211,10 @@ export default function PaymentsScreen() {
         transparent
         onRequestClose={() => setPickerOpen(false)}
       >
-        <View style={styles.dateModalBg}>
+        <KeyboardAvoidingView
+          behavior={Platform.OS === "ios" ? "padding" : "height"}
+          style={styles.dateModalBg}
+        >
           <View style={styles.pickerSheet}>
             <View style={styles.pickerSheetHandle} />
             <Text style={styles.pickerSheetTitle}>Select Date Range</Text>
@@ -2243,7 +2271,7 @@ export default function PaymentsScreen() {
               </TouchableOpacity>
             </View>
           </View>
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
       {/* Share / Export Modal */}
       <Modal
@@ -2936,7 +2964,8 @@ const styles = StyleSheet.create({
     borderTopLeftRadius: radius.xxl,
     borderTopRightRadius: radius.xxl,
     padding: spacing.xl,
-    paddingBottom: 40,
+    paddingBottom: 24,
+    flexShrink: 1,
   },
   editSubInfo: {
     textAlign: "center",

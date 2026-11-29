@@ -76,7 +76,8 @@ UUID_FIELDS = {
     "maintenance": ["id", "machine_id", "created_by"],
     "audit_logs": ["id", "user_id"],
     "user_sessions": ["user_id"],
-    "sales": ["id", "customer_id", "branch_id", "created_by"]
+    "sales": ["id", "customer_id", "branch_id", "created_by"],
+    "cash_transfers": ["id", "branch_id", "created_by"]
 }
 
 JSONB_FIELDS = {
@@ -637,6 +638,7 @@ class PostgresDBWrapper:
         self.sales = PostgresCollection(self, "public.sales")
         self.user_sessions = PostgresCollection(self, "public.user_sessions", "session_token")
         self.counters = PostgresCollection(self, "public.counters")
+        self.cash_transfers = PostgresCollection(self, "public.cash_transfers")
 
     async def open(self):
         if not self.dsn:
@@ -1213,6 +1215,18 @@ class ExpenseCategoriesIn(BaseModel):
     categories: List[str]
 
 
+class CashTransferIn(BaseModel):
+    branch_id: str
+    transfer_type: str  # 'company_inflow' | 'bank_deposit'
+    amount: float
+    transfer_date: Optional[str] = None
+    payment_mode: Optional[str] = "Cash"
+    source_destination: Optional[str] = ""
+    reference_no: Optional[str] = ""
+    slip_photos: Optional[List[str]] = []
+    remarks: Optional[str] = ""
+
+
 class MaintenanceIn(BaseModel):
     machine_id: str
     complaint: str
@@ -1283,6 +1297,25 @@ async def seed():
         CREATE TABLE IF NOT EXISTS public.counters (
             id TEXT PRIMARY KEY,
             seq INTEGER NOT NULL DEFAULT 0
+        );
+    """)
+
+    # Create cash_transfers table if not exists (Option 1: Company Inflow & Bank Deposit)
+    await db.execute("""
+        CREATE TABLE IF NOT EXISTS public.cash_transfers (
+            id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+            branch_id UUID REFERENCES public.branches(id) NOT NULL,
+            transfer_type VARCHAR(30) NOT NULL, -- 'company_inflow' | 'bank_deposit'
+            amount NUMERIC(12, 2) NOT NULL,
+            transfer_date DATE DEFAULT CURRENT_DATE,
+            payment_mode VARCHAR(30) DEFAULT 'Cash',
+            source_destination VARCHAR(150) DEFAULT '',
+            reference_no VARCHAR(100) DEFAULT '',
+            slip_photos TEXT[] DEFAULT '{}',
+            remarks TEXT DEFAULT '',
+            created_by UUID REFERENCES public.profiles(id),
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            updated_at TIMESTAMPTZ DEFAULT NOW()
         );
     """)
 
@@ -4346,6 +4379,265 @@ async def update_expense_cats(body: ExpenseCategoriesIn, user: dict = Depends(ge
     return {"ok": True, "categories": unique_cats}
 
 
+# ---------------------------- CASH TRANSFERS & BRANCH CASH REGISTER ----------------------------
+@api.get("/cash-transfers")
+async def list_cash_transfers(
+    branch_id: Optional[str] = None,
+    transfer_type: Optional[str] = None,
+    start: Optional[str] = None,
+    end: Optional[str] = None,
+    user: dict = Depends(get_current_user)
+):
+    where_parts = []
+    params = []
+
+    target_branch = branch_id or (user.get("branch_id") if user.get("role") not in ("Admin", "Manager") else None)
+    if target_branch:
+        where_parts.append("ct.branch_id = %s::uuid")
+        params.append(target_branch)
+
+    if transfer_type:
+        where_parts.append("ct.transfer_type = %s")
+        params.append(transfer_type)
+
+    if start:
+        where_parts.append("ct.transfer_date >= %s::date")
+        params.append(start)
+
+    if end:
+        where_parts.append("ct.transfer_date <= %s::date")
+        params.append(end)
+
+    where_sql = f"WHERE {' AND '.join(where_parts)}" if where_parts else ""
+
+    query = f"""
+        SELECT 
+            ct.id::text,
+            ct.branch_id::text,
+            COALESCE(b.name, 'Factory') as branch_name,
+            ct.transfer_type,
+            ct.amount::float,
+            ct.transfer_date::text,
+            ct.payment_mode,
+            ct.source_destination,
+            ct.reference_no,
+            ct.slip_photos,
+            ct.remarks,
+            ct.created_by::text,
+            COALESCE(p.name, 'Staff') as created_by_name,
+            ct.created_at::text,
+            ct.updated_at::text
+        FROM public.cash_transfers ct
+        LEFT JOIN public.branches b ON ct.branch_id = b.id
+        LEFT JOIN public.profiles p ON ct.created_by = p.id
+        {where_sql}
+        ORDER BY ct.transfer_date DESC, ct.created_at DESC
+    """
+    rows = await db.query(query, params)
+    return rows or []
+
+
+@api.post("/cash-transfers")
+async def create_cash_transfer(body: CashTransferIn, user: dict = Depends(get_current_user)):
+    if body.amount <= 0:
+        raise HTTPException(status_code=400, detail="Transfer amount must be greater than 0")
+    if body.transfer_type not in ("company_inflow", "bank_deposit"):
+        raise HTTPException(status_code=400, detail="Invalid transfer type. Must be company_inflow or bank_deposit")
+
+    target_branch = body.branch_id or user.get("branch_id")
+    if not target_branch:
+        raise HTTPException(status_code=400, detail="Branch ID is required")
+
+    t_id = str(uuid.uuid4())
+    t_date = body.transfer_date or date.today().isoformat()
+    now_ts = now_utc()
+
+    doc = {
+        "id": t_id,
+        "branch_id": target_branch,
+        "transfer_type": body.transfer_type,
+        "amount": round(float(body.amount), 2),
+        "transfer_date": t_date,
+        "payment_mode": body.payment_mode or "Cash",
+        "source_destination": body.source_destination or ("Head Office" if body.transfer_type == "company_inflow" else "Bank Account"),
+        "reference_no": body.reference_no or "",
+        "slip_photos": body.slip_photos or [],
+        "remarks": body.remarks or "",
+        "created_by": user.get("id"),
+        "created_at": now_ts.isoformat(),
+        "updated_at": now_ts.isoformat(),
+    }
+
+    await db.cash_transfers.insert_one(dict(doc))
+    await audit(
+        "create", "cash_transfer", t_id, user, None,
+        {
+            "transfer_type": body.transfer_type,
+            "amount": body.amount,
+            "branch_id": target_branch,
+            "source_destination": doc["source_destination"],
+            "reference_no": doc["reference_no"],
+        }
+    )
+
+    # Background sync to Google Sheets
+    try:
+        from google_sheets_service import append_cash_transfer_sheet
+        br = await db.branches.find_one({"id": target_branch}, {"_id": 0, "name": 1})
+        branch_name = br.get("name", "Factory") if br else "Factory"
+        await append_cash_transfer_sheet({
+            "date": t_date,
+            "branch_name": branch_name,
+            "transfer_type": "Company Inflow (+)" if body.transfer_type == "company_inflow" else "Bank Deposit (-)",
+            "amount": doc["amount"],
+            "payment_mode": doc["payment_mode"],
+            "source_destination": doc["source_destination"],
+            "reference_no": doc["reference_no"],
+            "remarks": doc["remarks"],
+            "created_by_name": user.get("name", "Staff"),
+            "created_at": doc["created_at"],
+        })
+    except Exception as g_err:
+        logger.debug(f"Google Sheet cash transfer sync: {g_err}")
+
+    return {
+        "ok": True,
+        "id": t_id,
+        "message": "Company Cash Inflow recorded" if body.transfer_type == "company_inflow" else "Bank Deposit recorded",
+        "transfer": doc
+    }
+
+
+@api.delete("/cash-transfers/{transfer_id}")
+async def delete_cash_transfer(transfer_id: str, user: dict = Depends(get_current_user)):
+    if user.get("role") not in ("Admin", "Manager"):
+        raise HTTPException(status_code=403, detail="Forbidden")
+
+    t = await db.cash_transfers.find_one({"id": transfer_id}, {"_id": 0})
+    if not t:
+        raise HTTPException(status_code=404, detail="Cash transfer not found")
+
+    await db.cash_transfers.delete_one({"id": transfer_id})
+    await audit("delete", "cash_transfer", transfer_id, user, t, None)
+    return {"ok": True, "message": "Cash transfer deleted successfully"}
+
+
+@api.get("/cash-register/summary")
+async def get_cash_register_summary(
+    branch_id: Optional[str] = None,
+    start: Optional[str] = None,
+    end: Optional[str] = None,
+    user: dict = Depends(get_current_user)
+):
+    target_branch = branch_id or (user.get("branch_id") if user.get("role") not in ("Admin", "Manager") else None)
+
+    # 1. Customer Payments (Cash vs Other Modes)
+    p_where = []
+    p_params = []
+    if target_branch:
+        p_where.append("branch_id = %s::uuid")
+        p_params.append(target_branch)
+    if start:
+        p_where.append("created_at::date >= %s::date")
+        p_params.append(start)
+    if end:
+        p_where.append("created_at::date <= %s::date")
+        p_params.append(end)
+
+    p_sql_where = f"WHERE {' AND '.join(p_where)}" if p_where else ""
+    p_sql = f"""
+        SELECT 
+            COALESCE(SUM(amount), 0)::float as total_payments,
+            COALESCE(SUM(CASE WHEN mode = 'Cash' THEN amount ELSE 0 END), 0)::float as cash_payments,
+            COALESCE(SUM(CASE WHEN mode = 'UPI' THEN amount ELSE 0 END), 0)::float as upi_payments,
+            COALESCE(SUM(CASE WHEN mode = 'Bank' THEN amount ELSE 0 END), 0)::float as bank_payments
+        FROM public.payments
+        {p_sql_where}
+    """
+    p_rows = await db.query(p_sql, p_params)
+    p_row = p_rows[0] if p_rows else {}
+
+    # 2. Company Fund Inflows and Bank Deposits
+    ct_where = []
+    ct_params = []
+    if target_branch:
+        ct_where.append("branch_id = %s::uuid")
+        ct_params.append(target_branch)
+    if start:
+        ct_where.append("transfer_date >= %s::date")
+        ct_params.append(start)
+    if end:
+        ct_where.append("transfer_date <= %s::date")
+        ct_params.append(end)
+
+    ct_sql_where = f"WHERE {' AND '.join(ct_where)}" if ct_where else ""
+    ct_sql = f"""
+        SELECT 
+            COALESCE(SUM(CASE WHEN transfer_type = 'company_inflow' AND payment_mode = 'Cash' THEN amount ELSE 0 END), 0)::float as company_cash_in,
+            COALESCE(SUM(CASE WHEN transfer_type = 'company_inflow' THEN amount ELSE 0 END), 0)::float as total_company_inflow,
+            COALESCE(SUM(CASE WHEN transfer_type = 'bank_deposit' THEN amount ELSE 0 END), 0)::float as bank_deposits_out
+        FROM public.cash_transfers
+        {ct_sql_where}
+    """
+    ct_rows = await db.query(ct_sql, ct_params)
+    ct_row = ct_rows[0] if ct_rows else {}
+
+    # 3. Expenses (Cash vs Other Modes, excluding Bank Deposit if any existed in expenses)
+    e_where = ["category NOT ILIKE '%Bank Deposit%'", "category NOT ILIKE '%Transfer to Company%'"]
+    e_params = []
+    if target_branch:
+        e_where.append("branch_id = %s::uuid")
+        e_params.append(target_branch)
+    if start:
+        e_where.append("COALESCE(expense_date, created_at::date) >= %s::date")
+        e_params.append(start)
+    if end:
+        e_where.append("COALESCE(expense_date, created_at::date) <= %s::date")
+        e_params.append(end)
+
+    e_sql_where = f"WHERE {' AND '.join(e_where)}"
+    e_sql = f"""
+        SELECT 
+            COALESCE(SUM(amount), 0)::float as total_expenses,
+            COALESCE(SUM(CASE WHEN COALESCE(payment_mode, 'Cash') = 'Cash' THEN amount ELSE 0 END), 0)::float as cash_expenses
+        FROM public.expenses
+        {e_sql_where}
+    """
+    e_rows = await db.query(e_sql, e_params)
+    e_row = e_rows[0] if e_rows else {}
+
+    cust_cash_in = float(p_row.get("cash_payments", 0.0))
+    company_cash_in = float(ct_row.get("company_cash_in", 0.0))
+    cash_expenses_out = float(e_row.get("cash_expenses", 0.0))
+    bank_deposits_out = float(ct_row.get("bank_deposits_out", 0.0))
+
+    physical_cash_in_hand = round(
+        (cust_cash_in + company_cash_in) - (cash_expenses_out + bank_deposits_out),
+        2
+    )
+
+    return {
+        "branch_id": target_branch,
+        "physical_cash_in_hand": physical_cash_in_hand,
+        "cash_flow": {
+            "customer_cash_received": cust_cash_in,
+            "company_cash_inflow": company_cash_in,
+            "total_cash_in": round(cust_cash_in + company_cash_in, 2),
+            "cash_expenses_paid": cash_expenses_out,
+            "bank_deposits_out": bank_deposits_out,
+            "total_cash_out": round(cash_expenses_out + bank_deposits_out, 2),
+            "net_cash_change": physical_cash_in_hand,
+        },
+        "all_modes_totals": {
+            "customer_collections_total": float(p_row.get("total_payments", 0.0)),
+            "upi_collections": float(p_row.get("upi_payments", 0.0)),
+            "bank_collections": float(p_row.get("bank_payments", 0.0)),
+            "company_inflows_total": float(ct_row.get("total_company_inflow", 0.0)),
+            "operating_expenses_total": float(e_row.get("total_expenses", 0.0)),
+        }
+    }
+
+
 
 # ---------------------------- REMINDERS & SCHEDULE ----------------------------
 DEFAULT_REMINDER_CONFIG = {
@@ -6540,6 +6832,31 @@ async def generate_branch_daily_summary(branch_id: str, target_date_str: Optiona
     pay_row = pay_rows[0] if pay_rows else {}
     total_collected = float(pay_row.get("total_collected", 0.0))
 
+    # 4b. Cash Transfers & Branch Cash Flow
+    ct_sql = """
+        SELECT 
+            COALESCE(SUM(CASE WHEN transfer_type = 'company_inflow' THEN amount ELSE 0 END), 0)::float as ho_inflow,
+            COALESCE(SUM(CASE WHEN transfer_type = 'bank_deposit' THEN amount ELSE 0 END), 0)::float as bank_deposit
+        FROM public.cash_transfers
+        WHERE branch_id = %s::uuid
+          AND transfer_date = %s::date
+    """
+    ct_rows = await db.query(ct_sql, [branch_id, cur_date_str])
+    ct_row = ct_rows[0] if ct_rows else {}
+    ho_inflow = float(ct_row.get("ho_inflow", 0.0))
+    bank_deposit = float(ct_row.get("bank_deposit", 0.0))
+
+    exp_sql = """
+        SELECT COALESCE(SUM(amount), 0)::float as day_expenses
+        FROM public.expenses
+        WHERE branch_id = %s::uuid
+          AND COALESCE(expense_date, created_at::date) = %s::date
+          AND category NOT ILIKE '%Bank Deposit%'
+    """
+    exp_rows = await db.query(exp_sql, [branch_id, cur_date_str])
+    exp_row = exp_rows[0] if exp_rows else {}
+    day_expenses = float(exp_row.get("day_expenses", 0.0))
+
     # Read Settings for Include Financials
     d_doc = await db.settings.find_one({"key": "daily_report_settings"})
     settings = (d_doc or {}).get("value") or {}
@@ -6558,6 +6875,13 @@ async def generate_branch_daily_summary(branch_id: str, target_date_str: Optiona
             f"• Day Billing: *₹{deliv_billed:,.2f}*\n"
             f"• Day Collections: *₹{total_collected:,.2f}*\n"
         )
+        if ho_inflow > 0 or bank_deposit > 0 or day_expenses > 0:
+            financials_text += (
+                f"\n💵 *5. CASH FLOW & BANK REMITTANCE*\n"
+                f"• Company Funds Recv (+): *₹{ho_inflow:,.2f}*\n"
+                f"• Branch Expenses (-): *₹{day_expenses:,.2f}*\n"
+                f"• Deposited to Bank (-): *₹{bank_deposit:,.2f}*\n"
+            )
 
     message = (
         f"🌿 *E3 AGRO — DAILY SUMMARY*\n"

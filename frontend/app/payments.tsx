@@ -10,6 +10,7 @@ import {
   ScrollView,
   Alert,
   Platform,
+  KeyboardAvoidingView,
 } from "react-native";
 import * as Sharing from "expo-sharing";
 import * as FileSystem from "expo-file-system/legacy";
@@ -37,6 +38,40 @@ const MODES = ["Cash", "UPI", "Bank", "Credit"];
 
 function todayISO() {
   return new Date().toISOString().slice(0, 10);
+}
+
+async function pickFromLibrary(): Promise<string | null> {
+  try {
+    // @ts-ignore
+    const ImagePicker = await import("expo-image-picker");
+    const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (perm.status !== "granted") return null;
+    const res = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ImagePicker.MediaTypeOptions.Images,
+      base64: true,
+      quality: 0.55,
+      allowsMultipleSelection: false,
+    });
+    if (res.canceled || !res.assets?.[0]?.base64) return null;
+    const a = res.assets[0];
+    return `data:${a.mimeType || "image/jpeg"};base64,${a.base64}`;
+  } catch { return null; }
+}
+
+async function takeWithCamera(): Promise<string | null> {
+  try {
+    // @ts-ignore
+    const ImagePicker = await import("expo-image-picker");
+    const perm = await ImagePicker.requestCameraPermissionsAsync();
+    if (perm.status !== "granted") return null;
+    const res = await ImagePicker.launchCameraAsync({
+      base64: true,
+      quality: 0.55,
+    });
+    if (res.canceled || !res.assets?.[0]?.base64) return null;
+    const a = res.assets[0];
+    return `data:${a.mimeType || "image/jpeg"};base64,${a.base64}`;
+  } catch { return null; }
 }
 
 function monthStartISO() {
@@ -109,6 +144,20 @@ export default function PaymentsScreen() {
   const toggleSection = (key: string) => {
     setExpandedSections(prev => ({ ...prev, [key]: !prev[key] }));
   };
+
+  // Cash Transfer State (Option 1: Company Inflows & Bank Deposits)
+  const [cashTransfersList, setCashTransfersList] = useState<any[]>([]);
+  const [transferModalOpen, setTransferModalOpen] = useState(false);
+  const [transferType, setTransferType] = useState<"company_inflow" | "bank_deposit">("company_inflow");
+  const [transferBranchId, setTransferBranchId] = useState<string | null>(null);
+  const [transferAmount, setTransferAmount] = useState("");
+  const [transferDate, setTransferDate] = useState(todayISO());
+  const [transferMode, setTransferMode] = useState("Cash");
+  const [transferParty, setTransferParty] = useState("");
+  const [transferRef, setTransferRef] = useState("");
+  const [transferRemarks, setTransferRemarks] = useState("");
+  const [transferPhotos, setTransferPhotos] = useState<string[]>([]);
+  const [savingTransfer, setSavingTransfer] = useState(false);
 
   // Edit Payment State
   const [editingPayment, setEditingPayment] = useState<any | null>(null);
@@ -198,16 +247,19 @@ export default function PaymentsScreen() {
       if (endDate) params.push(`end=${endDate}`);
       const qs = params.length ? `?${params.join("&")}` : "";
 
-      const [pRes, eRes] = await Promise.all([
+      const [pRes, eRes, ctRes] = await Promise.all([
         api<any[]>(`/payments${qs}`),
         api<any[]>(`/expenses${qs}`).catch(() => []),
+        api<any[]>(`/cash-transfers${qs}`).catch(() => []),
       ]);
 
       pRes.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
       eRes.sort((a, b) => new Date(b.expense_date || b.created_at).getTime() - new Date(a.expense_date || a.created_at).getTime());
+      ctRes.sort((a, b) => new Date(b.transfer_date || b.created_at).getTime() - new Date(a.transfer_date || a.created_at).getTime());
 
       setPaymentsList(pRes);
       setExpensesList(eRes);
+      setCashTransfersList(ctRes);
     } catch (err: any) {
       toast.show(err.message || "Failed to load ledger data", "error");
     } finally {
@@ -255,57 +307,95 @@ export default function PaymentsScreen() {
     return { total, byMode };
   }, [filteredPayments]);
 
+  // Totals for Cash Transfers (Option 1: Company Inflows & Bank Deposits)
+  const cashTransferTotals = useMemo(() => {
+    let companyInflow = 0;
+    let bankDeposit = 0;
+    for (const ct of cashTransfersList) {
+      const amt = Number(ct.amount) || 0;
+      if (ct.transfer_type === "company_inflow") {
+        companyInflow += amt;
+      } else if (ct.transfer_type === "bank_deposit") {
+        bankDeposit += amt;
+      }
+    }
+    return { companyInflow, bankDeposit };
+  }, [cashTransfersList]);
+
   // Totals for Expenses
   const expenseTotals = useMemo(() => {
     let total = 0;
+    let cashOnly = 0;
     for (const e of filteredExpenses) {
-      total += Number(e.amount) || 0;
+      const amt = Number(e.amount) || 0;
+      total += amt;
+      if ((e.payment_mode || "Cash") === "Cash") {
+        cashOnly += amt;
+      }
     }
-    return { total };
+    return { total, cashOnly };
   }, [filteredExpenses]);
+
+  // Branch Physical Cash Drawer Reconciliation Calculation
+  const customerCashIn = paymentTotals.byMode["Cash"] || 0;
+  const companyCashIn = cashTransferTotals.companyInflow;
+  const cashExpensesOut = expenseTotals.cashOnly;
+  const bankDepositsOut = cashTransferTotals.bankDeposit;
+  const physicalCashInHand = (customerCashIn + companyCashIn) - (cashExpensesOut + bankDepositsOut);
 
   // Cash Book Unified Daybook (Inflows vs Outflows)
   const cashBookDays = useMemo(() => {
     const dayMap = new Map<string, { date: string; displayDate: string; inflows: any[]; outflows: any[]; totalIn: number; totalOut: number }>();
 
-    // Add Inflows (Payments received)
-    for (const p of filteredPayments) {
-      const dKey = (p.created_at || "").slice(0, 10) || "Unknown";
+    const getDay = (dateStr: string) => {
+      const dKey = (dateStr || "").slice(0, 10) || "Unknown";
       if (!dayMap.has(dKey)) {
         dayMap.set(dKey, {
           date: dKey,
-          displayDate: fmtDate(p.created_at),
+          displayDate: fmtDate(dateStr),
           inflows: [],
           outflows: [],
           totalIn: 0,
           totalOut: 0,
         });
       }
-      const entry = dayMap.get(dKey)!;
-      entry.inflows.push(p);
-      entry.totalIn += Number(p.amount) || 0;
+      return dayMap.get(dKey)!;
+    };
+
+    // 1. Customer Collections (Inflows)
+    for (const p of filteredPayments) {
+      const d = getDay(p.created_at || "");
+      d.inflows.push(p);
+      d.totalIn += Number(p.amount) || 0;
     }
 
-    // Add Outflows (Expenses paid)
-    for (const e of filteredExpenses) {
-      const dKey = (e.expense_date || e.created_at || "").slice(0, 10) || "Unknown";
-      if (!dayMap.has(dKey)) {
-        dayMap.set(dKey, {
-          date: dKey,
-          displayDate: fmtDate(e.expense_date || e.created_at),
-          inflows: [],
-          outflows: [],
-          totalIn: 0,
-          totalOut: 0,
-        });
+    // 2. Company Cash Inflows (Inflows from HQ)
+    for (const ct of cashTransfersList) {
+      if (ct.transfer_type === "company_inflow") {
+        const d = getDay(ct.transfer_date || ct.created_at || "");
+        d.inflows.push({ ...ct, isCashTransfer: true });
+        d.totalIn += Number(ct.amount) || 0;
       }
-      const entry = dayMap.get(dKey)!;
-      entry.outflows.push(e);
-      entry.totalOut += Number(e.amount) || 0;
+    }
+
+    // 3. Operating Expenses (Outflows)
+    for (const e of filteredExpenses) {
+      const d = getDay(e.expense_date || e.created_at || "");
+      d.outflows.push(e);
+      d.totalOut += Number(e.amount) || 0;
+    }
+
+    // 4. Bank Deposits (Outflows to Bank)
+    for (const ct of cashTransfersList) {
+      if (ct.transfer_type === "bank_deposit") {
+        const d = getDay(ct.transfer_date || ct.created_at || "");
+        d.outflows.push({ ...ct, isCashTransfer: true });
+        d.totalOut += Number(ct.amount) || 0;
+      }
     }
 
     return Array.from(dayMap.values()).sort((a, b) => b.date.localeCompare(a.date));
-  }, [filteredPayments, filteredExpenses]);
+  }, [filteredPayments, filteredExpenses, cashTransfersList]);
 
   // Date-wise Payments
   const groupedByDate = useMemo(() => {
@@ -392,20 +482,27 @@ export default function PaymentsScreen() {
       ? `${startDate} to ${endDate}`
       : DATE_PRESETS.find(p => p.key === activePreset)?.label || "All Time";
 
-    const totalIn = paymentTotals.total;
-    const totalOut = expenseTotals.total;
-    const netFlow = totalIn - totalOut;
-    const cashInHand = paymentTotals.byMode["Cash"] || 0;
+    const totalCustIn = paymentTotals.total;
+    const totalCompanyIn = cashTransferTotals.companyInflow;
+    const totalExp = expenseTotals.total;
+    const totalBankDep = cashTransferTotals.bankDeposit;
 
-    let msg = `*E3 AGRO - CASH BOOK STATEMENT*\n`;
+    let msg = `*E3 AGRO - BRANCH CASH BOOK & REGISTER*\n`;
     msg += `*Branch:* ${branchName}\n`;
     msg += `*Period:* ${periodLabel}\n`;
     msg += `------------------------------------\n`;
-    msg += `*CASH IN (Collections):* Rs. ${totalIn.toLocaleString("en-IN", { maximumFractionDigits: 2 })} (${filteredPayments.length} receipts)\n`;
-    msg += `*CASH OUT (Expenses):* Rs. ${totalOut.toLocaleString("en-IN", { maximumFractionDigits: 2 })} (${filteredExpenses.length} factory vouchers)\n`;
+    msg += `*1. INFLOWS (+):*\n`;
+    msg += `  • Customer Collections : Rs. ${totalCustIn.toLocaleString("en-IN", { maximumFractionDigits: 2 })}\n`;
+    if (totalCompanyIn > 0) {
+      msg += `  • Company Expense Funds: Rs. ${totalCompanyIn.toLocaleString("en-IN", { maximumFractionDigits: 2 })}\n`;
+    }
+    msg += `*2. OUTFLOWS (-):*\n`;
+    msg += `  • Factory Operating Exp: Rs. ${totalExp.toLocaleString("en-IN", { maximumFractionDigits: 2 })}\n`;
+    if (totalBankDep > 0) {
+      msg += `  • Deposited to Bank    : Rs. ${totalBankDep.toLocaleString("en-IN", { maximumFractionDigits: 2 })}\n`;
+    }
     msg += `------------------------------------\n`;
-    msg += `*NET CASH FLOW:* Rs. ${netFlow.toLocaleString("en-IN", { maximumFractionDigits: 2 })}\n`;
-    msg += `*Physical Cash in Drawer:* Rs. ${cashInHand.toLocaleString("en-IN")}\n`;
+    msg += `*💵 PHYSICAL CASH IN DRAWER: Rs. ${physicalCashInHand.toLocaleString("en-IN", { maximumFractionDigits: 2 })}*\n`;
     msg += `------------------------------------\n`;
     msg += `*Collections by Mode:*\n`;
     msg += `  Cash: Rs. ${(paymentTotals.byMode["Cash"] || 0).toLocaleString("en-IN")}\n`;
@@ -439,7 +536,7 @@ export default function PaymentsScreen() {
     const combined: any[] = [
       ...filteredPayments.map(p => ({
         date: (p.created_at || "").slice(0, 10),
-        type: "INFLOW (Receipt)",
+        type: "INFLOW (Customer Receipt)",
         party: p.customer_name || "Customer",
         ref: p.batch_no || p.receipt_no || "-",
         mode: p.mode || "Cash",
@@ -447,15 +544,35 @@ export default function PaymentsScreen() {
         outAmt: 0,
         remarks: p.remarks || ""
       })),
+      ...cashTransfersList.filter(ct => ct.transfer_type === "company_inflow").map(ct => ({
+        date: (ct.transfer_date || ct.created_at || "").slice(0, 10),
+        type: "INFLOW (Company Advance)",
+        party: ct.source_destination || "Head Office / Company",
+        ref: ct.reference_no || "-",
+        mode: ct.payment_mode || "Cash",
+        inAmt: Number(ct.amount) || 0,
+        outAmt: 0,
+        remarks: ct.remarks || ""
+      })),
       ...filteredExpenses.map(e => ({
         date: (e.expense_date || e.created_at || "").slice(0, 10),
-        type: "OUTFLOW (Expense)",
+        type: "OUTFLOW (Operating Expense)",
         party: e.category || "Expense",
         ref: e.voucher_no || "-",
         mode: e.payment_mode || "Cash",
         inAmt: 0,
         outAmt: Number(e.amount) || 0,
         remarks: e.description || e.notes || e.remarks || e.vendor || ""
+      })),
+      ...cashTransfersList.filter(ct => ct.transfer_type === "bank_deposit").map(ct => ({
+        date: (ct.transfer_date || ct.created_at || "").slice(0, 10),
+        type: "OUTFLOW (Bank Deposit)",
+        party: ct.source_destination || "Bank Deposit",
+        ref: ct.reference_no || "-",
+        mode: ct.payment_mode || "Cash",
+        inAmt: 0,
+        outAmt: Number(ct.amount) || 0,
+        remarks: ct.remarks || ""
       }))
     ];
 
@@ -474,6 +591,9 @@ export default function PaymentsScreen() {
       ]);
     });
 
+    const totalAllIn = paymentTotals.total + cashTransferTotals.companyInflow;
+    const totalAllOut = expenseTotals.total + cashTransferTotals.bankDeposit;
+
     rows.push([]);
     rows.push([
       "TOTAL",
@@ -481,9 +601,9 @@ export default function PaymentsScreen() {
       "",
       "",
       "",
-      paymentTotals.total.toFixed(2),
-      expenseTotals.total.toFixed(2),
-      `NET: ${(paymentTotals.total - expenseTotals.total).toFixed(2)}`
+      totalAllIn.toFixed(2),
+      totalAllOut.toFixed(2),
+      `PHYSICAL CASH IN HAND: ${physicalCashInHand.toFixed(2)}`
     ]);
 
     return rows.map(r => r.join(",")).join("\r\n");
@@ -509,6 +629,16 @@ export default function PaymentsScreen() {
         outAmt: 0,
         remarks: p.remarks || ""
       })),
+      ...cashTransfersList.filter(ct => ct.transfer_type === "company_inflow").map(ct => ({
+        date: (ct.transfer_date || ct.created_at || "").slice(0, 10),
+        type: "INFLOW (Company Advance)",
+        party: ct.source_destination || "Head Office / Company",
+        ref: ct.reference_no || "-",
+        mode: ct.payment_mode || "Cash",
+        inAmt: Number(ct.amount) || 0,
+        outAmt: 0,
+        remarks: ct.remarks || ""
+      })),
       ...filteredExpenses.map(e => ({
         date: (e.expense_date || e.created_at || "").slice(0, 10),
         type: "OUTFLOW",
@@ -518,6 +648,16 @@ export default function PaymentsScreen() {
         inAmt: 0,
         outAmt: Number(e.amount) || 0,
         remarks: e.description || e.notes || e.remarks || e.vendor || ""
+      })),
+      ...cashTransfersList.filter(ct => ct.transfer_type === "bank_deposit").map(ct => ({
+        date: (ct.transfer_date || ct.created_at || "").slice(0, 10),
+        type: "OUTFLOW (Bank Deposit)",
+        party: ct.source_destination || "Bank Deposit",
+        ref: ct.reference_no || "-",
+        mode: ct.payment_mode || "Cash",
+        inAmt: 0,
+        outAmt: Number(ct.amount) || 0,
+        remarks: ct.remarks || ""
       }))
     ];
     combined.sort((a, b) => b.date.localeCompare(a.date));
@@ -903,6 +1043,82 @@ export default function PaymentsScreen() {
     }
   };
 
+  // Cash Transfer Handlers (Company Inflows & Bank Deposits)
+  const openRecordTransfer = (type: "company_inflow" | "bank_deposit") => {
+    setTransferType(type);
+    setTransferBranchId(selectedBranchId || (branches && branches[0]?.id) || null);
+    setTransferAmount("");
+    setTransferDate(todayISO());
+    setTransferMode("Cash");
+    setTransferParty(type === "company_inflow" ? "Head Office / Company" : "");
+    setTransferRef("");
+    setTransferRemarks("");
+    setTransferPhotos([]);
+    setTransferModalOpen(true);
+  };
+
+  const handleSaveTransfer = async () => {
+    const amt = parseFloat(transferAmount);
+    if (isNaN(amt) || amt <= 0) {
+      toast.show("Please enter a valid amount greater than 0", "error");
+      return;
+    }
+    const bId = transferBranchId || selectedBranchId || user?.branch_id || (branches && branches[0]?.id);
+    if (!bId) {
+      toast.show("Please select a branch", "error");
+      return;
+    }
+
+    setSavingTransfer(true);
+    try {
+      await api("/cash-transfers", {
+        method: "POST",
+        body: {
+          branch_id: bId,
+          transfer_type: transferType,
+          amount: amt,
+          transfer_date: transferDate || todayISO(),
+          payment_mode: transferMode,
+          source_destination: transferParty,
+          reference_no: transferRef,
+          slip_photos: transferPhotos,
+          remarks: transferRemarks,
+        },
+      });
+
+      toast.show(
+        transferType === "company_inflow"
+          ? "Company Cash Inflow recorded successfully!"
+          : "Bank Deposit recorded successfully!"
+      );
+      setTransferModalOpen(false);
+      load();
+    } catch (e: any) {
+      toast.show(e.message || "Failed to save cash transfer", "error");
+    } finally {
+      setSavingTransfer(false);
+    }
+  };
+
+  const handleDeleteTransfer = async (transferId: string, amt: number) => {
+    const ok = await confirm({
+      title: "Delete Cash Transfer",
+      message: `Are you sure you want to delete this cash transfer of ₹${amt.toLocaleString("en-IN")}? Cash in drawer will be recalculated.`,
+      confirmText: "Delete",
+      destructive: true,
+      icon: "trash-can-outline",
+    });
+    if (!ok) return;
+
+    try {
+      await api(`/cash-transfers/${transferId}`, { method: "DELETE" });
+      toast.show("Cash transfer deleted");
+      load();
+    } catch (e: any) {
+      toast.show(e.message || "Failed to delete cash transfer", "error");
+    }
+  };
+
   // Render Payment Card
   const renderPaymentCard = (item: any) => (
     <View key={item.id} style={styles.item}>
@@ -1100,15 +1316,15 @@ export default function PaymentsScreen() {
         <View style={styles.cashBookSummaryCard}>
           <View style={styles.cashBookRow}>
             <View style={{ flex: 1 }}>
-              <Text style={styles.cashBookLabel}>Cash In (Receipts)</Text>
+              <Text style={styles.cashBookLabel}>Customer Collections</Text>
               <Text style={[styles.cashBookVal, { color: "#4CAF50" }]}>
                 +₹{paymentTotals.total.toLocaleString("en-IN", { maximumFractionDigits: 2 })}
               </Text>
-              <Text style={styles.cashBookSub}>{filteredPayments.length} customer collections</Text>
+              <Text style={styles.cashBookSub}>{filteredPayments.length} receipts</Text>
             </View>
             <View style={{ width: 1, backgroundColor: colors.border, marginHorizontal: 12 }} />
             <View style={{ flex: 1 }}>
-              <Text style={styles.cashBookLabel}>Cash Out (Expenses)</Text>
+              <Text style={styles.cashBookLabel}>Operating Expenses</Text>
               <Text style={[styles.cashBookVal, { color: "#F44336" }]}>
                 -₹{expenseTotals.total.toLocaleString("en-IN", { maximumFractionDigits: 2 })}
               </Text>
@@ -1116,20 +1332,50 @@ export default function PaymentsScreen() {
             </View>
           </View>
 
-          {/* Net Flow & Cash Box Reconciliation */}
-          <View style={styles.netCashRow}>
+          {/* Branch Cash Register Reconciliation */}
+          <View style={[styles.netCashRow, { marginTop: 12, paddingTop: 10, borderTopWidth: 1, borderTopColor: "#E0E0E0" }]}>
             <View style={{ flex: 1 }}>
-              <Text style={styles.netCashLabel}>Net Cash Flow</Text>
-              <Text style={[styles.netCashVal, { color: (paymentTotals.total - expenseTotals.total) >= 0 ? colors.primary : "#D32F2F" }]}>
-                ₹{(paymentTotals.total - expenseTotals.total).toLocaleString("en-IN", { maximumFractionDigits: 2 })}
+              <Text style={styles.netCashLabel}>💵 Physical Cash in Drawer</Text>
+              <Text style={[styles.netCashVal, { color: physicalCashInHand >= 0 ? "#1B5E20" : "#D32F2F" }]}>
+                ₹{physicalCashInHand.toLocaleString("en-IN", { maximumFractionDigits: 2 })}
+              </Text>
+              <Text style={{ fontSize: 10, color: colors.textMuted, marginTop: 2 }}>
+                Cash In (+₹{(customerCashIn + companyCashIn).toLocaleString("en-IN")}) · Cash Out (-₹{(cashExpensesOut + bankDepositsOut).toLocaleString("en-IN")})
               </Text>
             </View>
-            <View style={styles.cashInHandBox}>
-              <Text style={styles.cashInHandLabel}>💵 Physical Cash In Drawer</Text>
-              <Text style={styles.cashInHandVal}>
-                ₹{(paymentTotals.byMode["Cash"] || 0).toLocaleString("en-IN")}
-              </Text>
+            <View style={{ alignItems: "flex-end", justifyContent: "center" }}>
+              {companyCashIn > 0 && (
+                <Text style={{ fontSize: 11, color: "#1D4ED8", fontWeight: "700" }}>
+                  HQ Funds: +₹{companyCashIn.toLocaleString("en-IN")}
+                </Text>
+              )}
+              {bankDepositsOut > 0 && (
+                <Text style={{ fontSize: 11, color: "#7C3AED", fontWeight: "700" }}>
+                  Bank Deposit: -₹{bankDepositsOut.toLocaleString("en-IN")}
+                </Text>
+              )}
             </View>
+          </View>
+
+          {/* Quick Cash Flow Buttons (Company Inflow & Bank Deposit) */}
+          <View style={styles.transferButtonsRow}>
+            <TouchableOpacity
+              style={styles.receiveCompanyBtn}
+              onPress={() => openRecordTransfer("company_inflow")}
+              activeOpacity={0.85}
+            >
+              <MaterialCommunityIcons name="domain-plus" size={16} color="#fff" />
+              <Text style={styles.receiveCompanyBtnText}>+ Receive from Company</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={styles.depositBankBtn}
+              onPress={() => openRecordTransfer("bank_deposit")}
+              activeOpacity={0.85}
+            >
+              <MaterialCommunityIcons name="bank-transfer-out" size={16} color="#fff" />
+              <Text style={styles.depositBankBtnText}>+ Deposit to Bank</Text>
+            </TouchableOpacity>
           </View>
         </View>
       ) : (
@@ -1209,57 +1455,119 @@ export default function PaymentsScreen() {
 
                     {!isCollapsed && (
                       <View style={styles.groupItemsContainer}>
-                        {/* Receipts */}
-                        {day.inflows.map(item => (
-                          <View key={`in-${item.id}`} style={[styles.item, { borderLeftWidth: 3, borderLeftColor: "#4CAF50" }]}>
-                            <View style={[styles.icon, { backgroundColor: "#E8F5E9" }]}>
-                              <MaterialCommunityIcons name="arrow-down-left" size={20} color="#2E7D32" />
-                            </View>
-                            <View style={{ flex: 1 }}>
-                              <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
-                                <Text style={[styles.amount, { color: "#2E7D32" }]}>+₹{Number(item.amount).toFixed(2)}</Text>
-                                <View style={[styles.modeChip, { backgroundColor: `${MODE_COLORS[item.mode] || colors.primary}20` }]}>
-                                  <Text style={[styles.modeText, { color: MODE_COLORS[item.mode] || colors.primary }]}>{item.mode}</Text>
+                        {/* Receipts & Company Inflows */}
+                        {day.inflows.map(item => {
+                          if (item.isCashTransfer) {
+                            return (
+                              <View key={`in-ct-${item.id}`} style={[styles.item, { borderLeftWidth: 3, borderLeftColor: "#2563EB" }]}>
+                                <View style={[styles.icon, { backgroundColor: "#DBEAFE" }]}>
+                                  <MaterialCommunityIcons name="domain" size={20} color="#1D4ED8" />
                                 </View>
+                                <View style={{ flex: 1 }}>
+                                  <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
+                                    <Text style={[styles.amount, { color: "#1D4ED8" }]}>+₹{Number(item.amount).toFixed(2)}</Text>
+                                    <View style={[styles.modeChip, { backgroundColor: "#DBEAFE" }]}>
+                                      <Text style={[styles.modeText, { color: "#1D4ED8", fontWeight: "700" }]}>🏢 Company Inflow</Text>
+                                    </View>
+                                  </View>
+                                  <Text style={styles.customerNameBold} numberOfLines={1}>
+                                    {item.source_destination || "Head Office / Company"}
+                                  </Text>
+                                  <Text style={styles.ledgerName}>
+                                    Expense Advance ({item.payment_mode || "Cash"}) {item.reference_no ? `· Ref: ${item.reference_no}` : ""}
+                                  </Text>
+                                  {item.remarks ? <Text style={styles.remarksText}>📝 {item.remarks}</Text> : null}
+                                </View>
+                                {isAdminOrManager && (
+                                  <TouchableOpacity onPress={() => handleDeleteTransfer(item.id, Number(item.amount))} style={styles.editActionBtn}>
+                                    <MaterialCommunityIcons name="trash-can-outline" size={16} color="#DC2626" />
+                                  </TouchableOpacity>
+                                )}
                               </View>
-                              <Text style={styles.customerNameBold} numberOfLines={1}>
-                                {item.customer_name || "Customer"}
-                              </Text>
-                              <Text style={styles.ledgerName}>Drying Income</Text>
+                            );
+                          }
+                          return (
+                            <View key={`in-${item.id}`} style={[styles.item, { borderLeftWidth: 3, borderLeftColor: "#4CAF50" }]}>
+                              <View style={[styles.icon, { backgroundColor: "#E8F5E9" }]}>
+                                <MaterialCommunityIcons name="arrow-down-left" size={20} color="#2E7D32" />
+                              </View>
+                              <View style={{ flex: 1 }}>
+                                <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
+                                  <Text style={[styles.amount, { color: "#2E7D32" }]}>+₹{Number(item.amount).toFixed(2)}</Text>
+                                  <View style={[styles.modeChip, { backgroundColor: `${MODE_COLORS[item.mode] || colors.primary}20` }]}>
+                                    <Text style={[styles.modeText, { color: MODE_COLORS[item.mode] || colors.primary }]}>{item.mode}</Text>
+                                  </View>
+                                </View>
+                                <Text style={styles.customerNameBold} numberOfLines={1}>
+                                  {item.customer_name || "Customer"}
+                                </Text>
+                                <Text style={styles.ledgerName}>Drying Income</Text>
+                              </View>
+                              {isAdminOrManager && (
+                                <TouchableOpacity onPress={() => openEdit(item)} style={styles.editActionBtn}>
+                                  <MaterialCommunityIcons name="pencil-outline" size={16} color={colors.primary} />
+                                </TouchableOpacity>
+                              )}
                             </View>
-                            {isAdminOrManager && (
-                              <TouchableOpacity onPress={() => openEdit(item)} style={styles.editActionBtn}>
-                                <MaterialCommunityIcons name="pencil-outline" size={16} color={colors.primary} />
-                              </TouchableOpacity>
-                            )}
-                          </View>
-                        ))}
+                          );
+                        })}
 
-                        {/* Expenses */}
-                        {day.outflows.map(item => (
-                          <View key={`out-${item.id}`} style={[styles.item, { borderLeftWidth: 3, borderLeftColor: "#F44336" }]}>
-                            <View style={[styles.icon, { backgroundColor: "#FFEBEE" }]}>
-                              <MaterialCommunityIcons name="arrow-up-right" size={20} color="#D32F2F" />
-                            </View>
-                            <View style={{ flex: 1 }}>
-                              <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
-                                <Text style={[styles.amount, { color: "#D32F2F" }]}>-₹{Number(item.amount).toFixed(2)}</Text>
-                                <View style={[styles.modeChip, { backgroundColor: "#FFEBEE" }]}>
-                                  <Text style={[styles.modeText, { color: "#D32F2F" }]}>{item.category || "Expense"}</Text>
+                        {/* Expenses & Bank Deposits */}
+                        {day.outflows.map(item => {
+                          if (item.isCashTransfer) {
+                            return (
+                              <View key={`out-ct-${item.id}`} style={[styles.item, { borderLeftWidth: 3, borderLeftColor: "#7C3AED" }]}>
+                                <View style={[styles.icon, { backgroundColor: "#EDE9FE" }]}>
+                                  <MaterialCommunityIcons name="bank-transfer-out" size={20} color="#6D28D9" />
                                 </View>
+                                <View style={{ flex: 1 }}>
+                                  <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
+                                    <Text style={[styles.amount, { color: "#6D28D9" }]}>-₹{Number(item.amount).toFixed(2)}</Text>
+                                    <View style={[styles.modeChip, { backgroundColor: "#EDE9FE" }]}>
+                                      <Text style={[styles.modeText, { color: "#6D28D9", fontWeight: "700" }]}>🏦 Bank Deposit</Text>
+                                    </View>
+                                  </View>
+                                  <Text style={styles.customerNameBold} numberOfLines={1}>
+                                    {item.source_destination || "Bank Account"}
+                                  </Text>
+                                  <Text style={styles.ledgerName}>
+                                    Cash to Bank Remittance {item.reference_no ? `· Slip: ${item.reference_no}` : ""}
+                                  </Text>
+                                  {item.remarks ? <Text style={styles.remarksText}>📝 {item.remarks}</Text> : null}
+                                </View>
+                                {isAdminOrManager && (
+                                  <TouchableOpacity onPress={() => handleDeleteTransfer(item.id, Number(item.amount))} style={styles.editActionBtn}>
+                                    <MaterialCommunityIcons name="trash-can-outline" size={16} color="#DC2626" />
+                                  </TouchableOpacity>
+                                )}
                               </View>
-                              <Text style={styles.meta}>
-                                {item.vendor ? `${item.vendor} · ` : ""}{item.description || item.remarks || item.notes || "Factory Expense"}
-                              </Text>
-                              {item.payment_mode ? <Text style={styles.remarksText}>💳 Mode: {item.payment_mode}</Text> : null}
+                            );
+                          }
+                          return (
+                            <View key={`out-${item.id}`} style={[styles.item, { borderLeftWidth: 3, borderLeftColor: "#F44336" }]}>
+                              <View style={[styles.icon, { backgroundColor: "#FFEBEE" }]}>
+                                <MaterialCommunityIcons name="arrow-up-right" size={20} color="#D32F2F" />
+                              </View>
+                              <View style={{ flex: 1 }}>
+                                <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
+                                  <Text style={[styles.amount, { color: "#D32F2F" }]}>-₹{Number(item.amount).toFixed(2)}</Text>
+                                  <View style={[styles.modeChip, { backgroundColor: "#FFEBEE" }]}>
+                                    <Text style={[styles.modeText, { color: "#D32F2F" }]}>{item.category || "Expense"}</Text>
+                                  </View>
+                                </View>
+                                <Text style={styles.meta}>
+                                  {item.vendor ? `${item.vendor} · ` : ""}{item.description || item.remarks || item.notes || "Factory Expense"}
+                                </Text>
+                                {item.payment_mode ? <Text style={styles.remarksText}>💳 Mode: {item.payment_mode}</Text> : null}
+                              </View>
+                              {isAdminOrManager && (
+                                <TouchableOpacity onPress={() => openEditExpense(item)} style={styles.editActionBtn}>
+                                  <MaterialCommunityIcons name="pencil-outline" size={16} color={colors.primary} />
+                                </TouchableOpacity>
+                              )}
                             </View>
-                            {isAdminOrManager && (
-                              <TouchableOpacity onPress={() => openEditExpense(item)} style={styles.editActionBtn}>
-                                <MaterialCommunityIcons name="pencil-outline" size={16} color={colors.primary} />
-                              </TouchableOpacity>
-                            )}
-                          </View>
-                        ))}
+                          );
+                        })}
                       </View>
                     )}
                   </View>
@@ -1643,6 +1951,232 @@ export default function PaymentsScreen() {
             </View>
           </View>
         </View>
+      </Modal>
+
+      {/* Record Cash Transfer Modal (Company Inflow / Bank Deposit) */}
+      <Modal
+        visible={transferModalOpen}
+        animationType="slide"
+        transparent
+        onRequestClose={() => setTransferModalOpen(false)}
+      >
+        <KeyboardAvoidingView
+          behavior={Platform.OS === "ios" ? "padding" : undefined}
+          style={styles.dateModalBg}
+        >
+          <View style={[styles.editSheet, { maxHeight: "90%" }]}>
+            <View style={styles.pickerSheetHandle} />
+
+            {/* Modal Header with Type Switcher */}
+            <View style={styles.transferTypeSwitcher}>
+              <TouchableOpacity
+                style={[
+                  styles.transferTypeBtn,
+                  transferType === "company_inflow" && styles.transferTypeBtnInflowActive,
+                ]}
+                onPress={() => {
+                  setTransferType("company_inflow");
+                  setTransferParty("Head Office / Company");
+                }}
+              >
+                <MaterialCommunityIcons
+                  name="domain"
+                  size={16}
+                  color={transferType === "company_inflow" ? "#fff" : colors.textMuted}
+                />
+                <Text
+                  style={[
+                    styles.transferTypeBtnText,
+                    transferType === "company_inflow" && styles.transferTypeBtnTextActive,
+                  ]}
+                >
+                  Receive from Company
+                </Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={[
+                  styles.transferTypeBtn,
+                  transferType === "bank_deposit" && styles.transferTypeBtnDepositActive,
+                ]}
+                onPress={() => {
+                  setTransferType("bank_deposit");
+                  setTransferParty("");
+                }}
+              >
+                <MaterialCommunityIcons
+                  name="bank-transfer-out"
+                  size={16}
+                  color={transferType === "bank_deposit" ? "#fff" : colors.textMuted}
+                />
+                <Text
+                  style={[
+                    styles.transferTypeBtnText,
+                    transferType === "bank_deposit" && styles.transferTypeBtnTextActive,
+                  ]}
+                >
+                  Deposit to Bank
+                </Text>
+              </TouchableOpacity>
+            </View>
+
+            <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 20 }}>
+              {/* Branch Selector */}
+              {branches && branches.length > 1 && (
+                <>
+                  <Text style={styles.editFieldLabel}>Branch *</Text>
+                  <View style={styles.branchSelectRow}>
+                    {branches.map(b => {
+                      const isSel = (transferBranchId || selectedBranchId) === b.id;
+                      return (
+                        <TouchableOpacity
+                          key={b.id}
+                          style={[styles.branchSelectChip, isSel && styles.branchSelectChipActive]}
+                          onPress={() => setTransferBranchId(b.id)}
+                        >
+                          <Text style={[styles.branchSelectChipText, isSel && styles.branchSelectChipTextActive]}>
+                            {b.name}
+                          </Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </View>
+                </>
+              )}
+
+              {/* Amount */}
+              <Text style={styles.editFieldLabel}>Amount (₹) *</Text>
+              <TextInput
+                style={[styles.editInput, { fontSize: 18, fontWeight: "800" }]}
+                keyboardType="decimal-pad"
+                value={transferAmount}
+                onChangeText={setTransferAmount}
+                placeholder="₹ 0.00"
+                placeholderTextColor={colors.textLight}
+              />
+
+              {/* Date */}
+              <Text style={styles.editFieldLabel}>Transfer Date (YYYY-MM-DD)</Text>
+              <TextInput
+                style={styles.editInput}
+                value={transferDate}
+                onChangeText={setTransferDate}
+                placeholder="YYYY-MM-DD"
+                placeholderTextColor={colors.textLight}
+              />
+
+              {/* Payment Mode */}
+              <Text style={styles.editFieldLabel}>Transfer Mode *</Text>
+              <View style={styles.modeRow}>
+                {["Cash", "Cheque", "Bank Transfer"].map(m => (
+                  <TouchableOpacity
+                    key={m}
+                    style={[styles.modeButton, transferMode === m && styles.modeButtonActive]}
+                    onPress={() => setTransferMode(m)}
+                  >
+                    <Text style={[styles.modeButtonText, transferMode === m && styles.modeButtonTextActive]}>
+                      {m}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+
+              {/* Source / Destination */}
+              <Text style={styles.editFieldLabel}>
+                {transferType === "company_inflow" ? "Received From (Source) *" : "Deposited To (Bank Name & Account) *"}
+              </Text>
+              <TextInput
+                style={styles.editInput}
+                value={transferParty}
+                onChangeText={setTransferParty}
+                placeholder={transferType === "company_inflow" ? "e.g. Head Office / Durai Dryer" : "e.g. SBI Current A/c - 392810..."}
+                placeholderTextColor={colors.textLight}
+              />
+
+              {/* Reference / Challan / Slip No */}
+              <Text style={styles.editFieldLabel}>
+                {transferType === "company_inflow" ? "Voucher / Reference No" : "Challan / UTR / Deposit Slip No"}
+              </Text>
+              <TextInput
+                style={styles.editInput}
+                value={transferRef}
+                onChangeText={setTransferRef}
+                placeholder={transferType === "company_inflow" ? "e.g. VCH-0042" : "e.g. Slip #88192 or UTR #"}
+                placeholderTextColor={colors.textLight}
+              />
+
+              {/* Attachment Photo Upload */}
+              <Text style={styles.editFieldLabel}>Slip / Receipt Photo</Text>
+              <View style={{ flexDirection: "row", gap: 10, alignItems: "center", marginBottom: 12 }}>
+                <TouchableOpacity
+                  style={styles.photoActionBtn}
+                  onPress={async () => {
+                    const p = await takeWithCamera();
+                    if (p) setTransferPhotos(prev => [...prev, p]);
+                  }}
+                >
+                  <MaterialCommunityIcons name="camera" size={18} color={colors.primary} />
+                  <Text style={styles.photoActionBtnText}>Camera</Text>
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  style={styles.photoActionBtn}
+                  onPress={async () => {
+                    const p = await pickFromLibrary();
+                    if (p) setTransferPhotos(prev => [...prev, p]);
+                  }}
+                >
+                  <MaterialCommunityIcons name="image" size={18} color={colors.primary} />
+                  <Text style={styles.photoActionBtnText}>Gallery</Text>
+                </TouchableOpacity>
+
+                {transferPhotos.length > 0 && (
+                  <Text style={{ fontSize: 12, color: "#16A34A", fontWeight: "700" }}>
+                    ✓ {transferPhotos.length} Photo attached
+                  </Text>
+                )}
+              </View>
+
+              {/* Remarks */}
+              <Text style={styles.editFieldLabel}>Remarks / Purpose</Text>
+              <TextInput
+                style={styles.editInput}
+                value={transferRemarks}
+                onChangeText={setTransferRemarks}
+                placeholder={transferType === "company_inflow" ? "e.g. Advance for firewood and labor wages" : "e.g. Weekly drying collections deposited"}
+                placeholderTextColor={colors.textLight}
+              />
+
+              {/* Actions */}
+              <View style={styles.editActions}>
+                <TouchableOpacity
+                  style={styles.cancelBtn}
+                  onPress={() => setTransferModalOpen(false)}
+                  disabled={savingTransfer}
+                >
+                  <Text style={styles.cancelBtnText}>Cancel</Text>
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  style={[
+                    styles.saveBtn,
+                    transferType === "bank_deposit" && { backgroundColor: "#7C3AED" },
+                  ]}
+                  onPress={handleSaveTransfer}
+                  disabled={savingTransfer}
+                >
+                  {savingTransfer ? (
+                    <ActivityIndicator color="#fff" size="small" />
+                  ) : (
+                    <Text style={styles.saveBtnText}>
+                      {transferType === "company_inflow" ? "Save Company Inflow" : "Save Bank Deposit"}
+                    </Text>
+                  )}
+                </TouchableOpacity>
+              </View>
+            </ScrollView>
+          </View>
+        </KeyboardAvoidingView>
       </Modal>
 
       {/* Date Picker Modal */}
@@ -2513,4 +3047,119 @@ const styles = StyleSheet.create({
   },
   remindersBannerTitle: { fontSize: 13, fontWeight: "800", color: "#00695C" },
   remindersBannerSub: { fontSize: 11, color: "#00796B", marginTop: 1 },
+
+  // Cash Transfer UI Styles
+  transferButtonsRow: {
+    flexDirection: "row",
+    gap: 10,
+    marginTop: 14,
+  },
+  receiveCompanyBtn: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+    backgroundColor: "#1D4ED8",
+    paddingVertical: 10,
+    paddingHorizontal: 8,
+    borderRadius: radius.md,
+    ...shadow.sm,
+  },
+  receiveCompanyBtnText: {
+    color: "#fff",
+    fontSize: 12,
+    fontWeight: "800",
+  },
+  depositBankBtn: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+    backgroundColor: "#7C3AED",
+    paddingVertical: 10,
+    paddingHorizontal: 8,
+    borderRadius: radius.md,
+    ...shadow.sm,
+  },
+  depositBankBtnText: {
+    color: "#fff",
+    fontSize: 12,
+    fontWeight: "800",
+  },
+  transferTypeSwitcher: {
+    flexDirection: "row",
+    gap: 8,
+    backgroundColor: "#F3F4F6",
+    padding: 4,
+    borderRadius: radius.lg,
+    marginBottom: 16,
+  },
+  transferTypeBtn: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+    paddingVertical: 10,
+    borderRadius: radius.md,
+  },
+  transferTypeBtnInflowActive: {
+    backgroundColor: "#1D4ED8",
+  },
+  transferTypeBtnDepositActive: {
+    backgroundColor: "#7C3AED",
+  },
+  transferTypeBtnText: {
+    fontSize: 12,
+    fontWeight: "700",
+    color: colors.textMuted,
+  },
+  transferTypeBtnTextActive: {
+    color: "#fff",
+  },
+  branchSelectRow: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 8,
+    marginBottom: 12,
+  },
+  branchSelectChip: {
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: radius.md,
+    backgroundColor: "#F3F4F6",
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  branchSelectChipActive: {
+    backgroundColor: colors.primary50,
+    borderColor: colors.primary,
+  },
+  branchSelectChipText: {
+    fontSize: 12,
+    color: colors.textMuted,
+    fontWeight: "600",
+  },
+  branchSelectChipTextActive: {
+    color: colors.primary,
+    fontWeight: "800",
+  },
+  photoActionBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    backgroundColor: colors.primary50,
+    borderWidth: 1,
+    borderColor: colors.primaryLight,
+    paddingVertical: 8,
+    paddingHorizontal: 14,
+    borderRadius: radius.md,
+  },
+  photoActionBtnText: {
+    fontSize: 12,
+    fontWeight: "700",
+    color: colors.primaryDark,
+  },
 });

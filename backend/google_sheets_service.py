@@ -82,6 +82,18 @@ TAB_HEADERS = {
         "Recorded By",
         "Created At"
     ],
+    "Cash Transfers": [
+        "Date",
+        "Branch",
+        "Flow Type",
+        "Amount (₹)",
+        "Payment Mode",
+        "Source / Bank Account",
+        "Reference / Slip No",
+        "Remarks",
+        "Recorded By",
+        "Created At"
+    ],
     "Customers": [
         "Customer Code",
         "Customer Name",
@@ -449,6 +461,23 @@ async def sync_customer_to_sheets(customer: dict, branch_name: str = ""):
         customer.get("remarks") or ""
     ]
     return await append_row_async("Customers", row)
+
+
+async def append_cash_transfer_sheet(transfer: dict) -> bool:
+    """Sync a cash transfer (company inflow or bank deposit) to Google Sheets."""
+    row = [
+        str(transfer.get("date") or "")[:10],
+        transfer.get("branch_name") or "",
+        transfer.get("transfer_type") or "",
+        float(transfer.get("amount") or 0),
+        transfer.get("payment_mode") or "Cash",
+        transfer.get("source_destination") or "",
+        transfer.get("reference_no") or "",
+        transfer.get("remarks") or "",
+        transfer.get("created_by_name") or "",
+        str(transfer.get("created_at") or "")[:19]
+    ]
+    return await append_row_async("Cash Transfers", row)
 
 
 # ---------------------------- FULL BULK BACKFILL ----------------------------

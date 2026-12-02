@@ -78,6 +78,15 @@ function fmtDateFull(iso?: string | null) {
   return d.toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
 }
 
+function roundWeight(val: number): number {
+  return Math.round((val + Number.EPSILON) * 100) / 100;
+}
+
+function fmtWeight(val: number): string {
+  const r = roundWeight(val);
+  return Math.round(r * 100) % 10 === 0 ? r.toFixed(1) : r.toFixed(2);
+}
+
 export default function DeliveryPicker() {
   const router = useRouter();
   const toast = useToast();
@@ -161,8 +170,8 @@ export default function DeliveryPicker() {
       const group = map.get(cid)!;
       group.batches.push(b);
       group.totalArrivalLots += 1;
-      group.totalWetWeight += Number(b.raw_weight || 0);
-      group.totalDryWeight += Number(b.actual_dry_weight || 0);
+      group.totalWetWeight = roundWeight(group.totalWetWeight + Number(b.raw_weight || 0));
+      group.totalDryWeight = roundWeight(group.totalDryWeight + Number(b.actual_dry_weight || 0));
     }
 
     // Calculate average padi weight and sort batches for each customer
@@ -236,8 +245,8 @@ export default function DeliveryPicker() {
       }
       const dg = dayMap.get(dayKey)!;
       dg.batches.push(b);
-      dg.totalWet += Number(b.raw_weight || 0);
-      dg.totalDry += Number(b.actual_dry_weight || 0);
+      dg.totalWet = roundWeight(dg.totalWet + Number(b.raw_weight || 0));
+      dg.totalDry = roundWeight(dg.totalDry + Number(b.actual_dry_weight || 0));
     }
 
     return Array.from(dayMap.values()).sort((a, b) => b.dayKey.localeCompare(a.dayKey));
@@ -302,8 +311,8 @@ export default function DeliveryPicker() {
 
   const selectedAggregates = useMemo(() => {
     const count = selectedBatches.length;
-    const totalWet = selectedBatches.reduce((acc, b) => acc + Number(b.raw_weight || 0), 0);
-    const totalDry = selectedBatches.reduce((acc, b) => acc + Number(b.actual_dry_weight || 0), 0);
+    const totalWet = roundWeight(selectedBatches.reduce((acc, b) => acc + Number(b.raw_weight || 0), 0));
+    const totalDry = roundWeight(selectedBatches.reduce((acc, b) => acc + Number(b.actual_dry_weight || 0), 0));
     const totalBags = selectedBatches.reduce((acc, b) => acc + Number(b.processed_bags || 0), 0);
     let padiSum = 0;
     let padiCount = 0;
@@ -333,10 +342,10 @@ export default function DeliveryPicker() {
     }
 
     const remaining = batches.filter(b => next.has(b.id));
-    const newDryTotal = remaining.reduce((acc, b) => acc + Number(b.actual_dry_weight || 0), 0);
+    const newDryTotal = roundWeight(remaining.reduce((acc, b) => acc + Number(b.actual_dry_weight || 0), 0));
     const newBagsTotal = remaining.reduce((acc, b) => acc + Number(b.processed_bags || 0), 0);
-    if (newDryTotal > 0) setDelivDryWeight(String(newDryTotal));
-    if (newBagsTotal > 0) setDelivBags(String(newBagsTotal));
+    setDelivDryWeight(newDryTotal > 0 ? String(newDryTotal) : "");
+    setDelivBags(newBagsTotal > 0 ? String(newBagsTotal) : "");
   };
 
   // Open delivery modal
@@ -345,7 +354,7 @@ export default function DeliveryPicker() {
     const first = selectedBatches[0];
     const group = currentCustomer || customerGroups.find(g => g.customerId === (first.customer?.id || first.customer_id));
 
-    setDelivDryWeight(selectedAggregates.totalDry > 0 ? String(selectedAggregates.totalDry) : "");
+    setDelivDryWeight(selectedAggregates.totalDry > 0 ? String(roundWeight(selectedAggregates.totalDry)) : "");
     setDelivBags(selectedAggregates.totalBags > 0 ? String(selectedAggregates.totalBags) : "");
     setDelivRate(String(selectedAggregates.defaultRate));
     setDelivAmountReceived("");
@@ -381,7 +390,7 @@ export default function DeliveryPicker() {
         method: "POST",
         body: {
           batch_ids: Array.from(selectedBatchIds),
-          actual_dry_weight: numDry,
+          actual_dry_weight: roundWeight(numDry),
           processed_bags: parseInt(delivBags || "0", 10),
           rate_per_kg: numRate,
           received_by: delivReceivedBy.trim(),
@@ -520,12 +529,12 @@ export default function DeliveryPicker() {
                     <View style={styles.metricsRow}>
                       <View style={styles.metricItem}>
                         <Text style={styles.metricLabel}>Total Wet</Text>
-                        <Text style={styles.metricVal}>{group.totalWetWeight.toFixed(1)} kg</Text>
+                        <Text style={styles.metricVal}>{fmtWeight(group.totalWetWeight)} kg</Text>
                       </View>
                       <View style={styles.metricDivider} />
                       <View style={styles.metricItem}>
                         <Text style={styles.metricLabel}>Total Dry</Text>
-                        <Text style={styles.metricVal}>{group.totalDryWeight.toFixed(1)} kg</Text>
+                        <Text style={styles.metricVal}>{fmtWeight(group.totalDryWeight)} kg</Text>
                       </View>
                       <View style={styles.metricDivider} />
                       <View style={styles.metricItem}>
@@ -661,7 +670,7 @@ export default function DeliveryPicker() {
                         <Text style={styles.dayLotCountText}>{day.batches.length} Lots</Text>
                       </View>
                       <Text style={styles.daySummaryText}>
-                        {day.totalWet.toFixed(1)} kg wet
+                        {fmtWeight(day.totalWet)} kg wet
                       </Text>
                     </View>
 
@@ -717,10 +726,10 @@ export default function DeliveryPicker() {
                           {b.batch_no}
                         </Text>
                         <Text style={[styles.tableCellData, { flex: 1, textAlign: "right" }]}>
-                          {b.raw_weight.toFixed(1)}
+                          {fmtWeight(b.raw_weight)}
                         </Text>
                         <Text style={[styles.tableCellData, { flex: 1, textAlign: "right", color: "#15803D" }]}>
-                          {b.actual_dry_weight ? b.actual_dry_weight.toFixed(1) : "-"}
+                          {b.actual_dry_weight ? fmtWeight(b.actual_dry_weight) : "-"}
                         </Text>
                         <Text
                           style={[
@@ -753,7 +762,7 @@ export default function DeliveryPicker() {
                   </Text>
                 </View>
                 <Text style={styles.floatingSub}>
-                  {selectedAggregates.totalWet.toFixed(1)} kg Wet • {selectedAggregates.totalDry.toFixed(1)} kg Dry
+                  {fmtWeight(selectedAggregates.totalWet)} kg Wet • {fmtWeight(selectedAggregates.totalDry)} kg Dry
                   {selectedAggregates.avgPadi > 0 ? ` • ${selectedAggregates.avgPadi} g/L Padi` : ""}
                 </Text>
               </View>
@@ -779,7 +788,7 @@ export default function DeliveryPicker() {
         onRequestClose={() => !submitting && setModalVisible(false)}
       >
         <KeyboardAvoidingView
-          behavior={Platform.OS === "ios" ? "padding" : undefined}
+          behavior={Platform.OS === "ios" ? "padding" : "height"}
           style={styles.modalOverlay}
         >
           <View style={styles.modalContent}>
@@ -800,8 +809,9 @@ export default function DeliveryPicker() {
             </View>
 
             <ScrollView
-              contentContainerStyle={{ padding: spacing.lg, gap: spacing.md }}
+              contentContainerStyle={{ padding: spacing.lg, gap: spacing.md, paddingBottom: 32 }}
               keyboardShouldPersistTaps="handled"
+              automaticallyAdjustKeyboardInsets={Platform.OS === "ios"}
             >
               {/* Scalable Lots Summary Card with Collapsible Inspector */}
               <View style={styles.modalLotsSummaryCard}>
@@ -813,13 +823,13 @@ export default function DeliveryPicker() {
                   <View style={styles.modalSummaryCol}>
                     <Text style={styles.modalSummaryLabel}>Total Arrival Wet</Text>
                     <Text style={[styles.modalSummaryVal, { color: "#065F46" }]}>
-                      {selectedAggregates.totalWet.toFixed(1)} kg
+                      {fmtWeight(selectedAggregates.totalWet)} kg
                     </Text>
                   </View>
                   <View style={styles.modalSummaryCol}>
                     <Text style={styles.modalSummaryLabel}>Est. Dry Done</Text>
                     <Text style={styles.modalSummaryVal}>
-                      {selectedAggregates.totalDry.toFixed(1)} kg
+                      {fmtWeight(selectedAggregates.totalDry)} kg
                     </Text>
                   </View>
                 </View>
@@ -896,7 +906,7 @@ export default function DeliveryPicker() {
 
                 <View style={styles.weightRefBox}>
                   <Text style={styles.weightRefText}>
-                    Arrival Wet Weight: <Text style={{ fontWeight: "800" }}>{selectedAggregates.totalWet.toFixed(1)} kg</Text>
+                    Arrival Wet Weight: <Text style={{ fontWeight: "800" }}>{fmtWeight(selectedAggregates.totalWet)} kg</Text>
                     {numDry > 0 && selectedAggregates.totalWet > 0 ? (
                       <Text style={{ color: colors.primary, fontWeight: "800" }}>
                         {" "}• Yield: {((numDry / selectedAggregates.totalWet) * 100).toFixed(1)}%
@@ -917,7 +927,7 @@ export default function DeliveryPicker() {
                     <View style={styles.arrivalBox}>
                       <MaterialCommunityIcons name="scale" size={16} color="#065F46" />
                       <Text style={styles.arrivalBoxText}>
-                        {selectedAggregates.totalWet.toFixed(1)} <Text style={{ fontSize: 11, fontWeight: "600" }}>kg</Text>
+                        {fmtWeight(selectedAggregates.totalWet)} <Text style={{ fontSize: 11, fontWeight: "600" }}>kg</Text>
                       </Text>
                     </View>
                   </View>
@@ -945,7 +955,7 @@ export default function DeliveryPicker() {
                 <View style={styles.formulaBar}>
                   <MaterialCommunityIcons name="calculator-variant" size={15} color="#047857" />
                   <Text style={styles.formulaText}>
-                    {selectedAggregates.totalWet.toFixed(1)} kg arrival × ₹{numRate || 0}/kg = ₹{totalBillAmount.toLocaleString("en-IN")}
+                    {fmtWeight(selectedAggregates.totalWet)} kg arrival × ₹{numRate || 0}/kg = ₹{totalBillAmount.toLocaleString("en-IN")}
                   </Text>
                 </View>
               </View>

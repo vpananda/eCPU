@@ -26,6 +26,10 @@ function fmtDateTime(iso?: string | null) {
   return `${dateStr}, ${timeStr}`;
 }
 
+function roundWeight(val: number): number {
+  return Math.round((val + Number.EPSILON) * 100) / 100;
+}
+
 export default function DeliveryScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
@@ -60,14 +64,14 @@ export default function DeliveryScreen() {
       if (allDone) {
         // All lots finished drying! Combined delivery is available & enabled by default
         setDeliverCombined(true);
-        const totalDry = b.sibling_batches.reduce((acc: number, s: any) => acc + Number(s.actual_dry_weight || 0), 0);
+        const totalDry = roundWeight(b.sibling_batches.reduce((acc: number, s: any) => acc + Number(s.actual_dry_weight || 0), 0));
         const totalBags = b.sibling_batches.reduce((acc: number, s: any) => acc + Number(s.processed_bags || 0), 0);
-        setDryWeight(totalDry > 0 ? String(totalDry) : (b.actual_dry_weight ? String(b.actual_dry_weight) : ""));
+        setDryWeight(totalDry > 0 ? String(totalDry) : (b.actual_dry_weight ? String(roundWeight(Number(b.actual_dry_weight))) : ""));
         setProcessedBags(totalBags > 0 ? String(totalBags) : (b.processed_bags ? String(b.processed_bags) : ""));
       } else {
         // Some siblings are still drying or received. Keep combined OFF to protect active dryers!
         setDeliverCombined(false);
-        if (b.actual_dry_weight) setDryWeight(String(b.actual_dry_weight));
+        if (b.actual_dry_weight) setDryWeight(String(roundWeight(Number(b.actual_dry_weight))));
         if (b.processed_bags) setProcessedBags(String(b.processed_bags));
       }
     } catch (e: any) {
@@ -99,12 +103,12 @@ export default function DeliveryScreen() {
     const next = !deliverCombined;
     setDeliverCombined(next);
     if (next) {
-      const totalDry = siblingBatches.reduce((acc: number, s: any) => acc + Number(s.actual_dry_weight || 0), 0);
+      const totalDry = roundWeight(siblingBatches.reduce((acc: number, s: any) => acc + Number(s.actual_dry_weight || 0), 0));
       const totalBags = siblingBatches.reduce((acc: number, s: any) => acc + Number(s.processed_bags || 0), 0);
-      setDryWeight(totalDry > 0 ? String(totalDry) : (batch?.actual_dry_weight ? String(batch.actual_dry_weight) : ""));
+      setDryWeight(totalDry > 0 ? String(totalDry) : (batch?.actual_dry_weight ? String(roundWeight(Number(batch.actual_dry_weight))) : ""));
       setProcessedBags(totalBags > 0 ? String(totalBags) : (batch?.processed_bags ? String(batch.processed_bags) : ""));
     } else {
-      setDryWeight(batch?.actual_dry_weight ? String(batch.actual_dry_weight) : "");
+      setDryWeight(batch?.actual_dry_weight ? String(roundWeight(Number(batch.actual_dry_weight))) : "");
       setProcessedBags(batch?.processed_bags ? String(batch.processed_bags) : "");
     }
   };
@@ -138,7 +142,7 @@ export default function DeliveryScreen() {
       await api(`/batches/${id}/delivery`, {
         method: "POST",
         body: {
-          actual_dry_weight: dryNum,
+          actual_dry_weight: roundWeight(dryNum),
           processed_bags: parseInt(processedBags || "0", 10),
           rate_per_kg: rateNum,
           received_by: receivedBy.trim(),

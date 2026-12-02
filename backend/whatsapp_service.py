@@ -215,6 +215,28 @@ def format_datetime_str(dt_val: Optional[str] = None) -> str:
     except Exception:
         return now_ist.strftime("%d-%m-%Y %I:%M %p")
 
+def format_date_str(dt_val: Optional[Any] = None) -> str:
+    """Format date/timestamp into DD-MM-YYYY in IST"""
+    now_ist = datetime.now(timezone.utc).astimezone(IST)
+    if not dt_val:
+        return now_ist.strftime("%d-%m-%Y")
+    try:
+        if hasattr(dt_val, "astimezone") and getattr(dt_val, "tzinfo", None) is not None:
+            return dt_val.astimezone(IST).strftime("%d-%m-%Y")
+        if hasattr(dt_val, "strftime") and not isinstance(dt_val, str):
+            return dt_val.strftime("%d-%m-%Y")
+        s = str(dt_val).strip()
+        if len(s) == 10 and s[4] == "-" and s[7] == "-":
+            return datetime.strptime(s, "%Y-%m-%d").strftime("%d-%m-%Y")
+        if s.endswith("Z"):
+            s = s[:-1] + "+00:00"
+        dt = datetime.fromisoformat(s)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(IST).strftime("%d-%m-%Y")
+    except Exception:
+        return now_ist.strftime("%d-%m-%Y")
+
 def clean_branch_label(b_name: Optional[str]) -> str:
     if not b_name:
         return "Main"
@@ -358,15 +380,40 @@ async def send_drying_completed(
     dry_weight: float,
     branch_name: str,
     language_code: str = "en",
-    padi_weight: Optional[float] = None
+    padi_weight: Optional[float] = None,
+    arrival_date: Optional[Any] = None,
+    raw_weight: Optional[float] = None
 ) -> Dict[str, Any]:
-    """Send Processing Complete with Dry Weight & Padi Weight and Branch Name only in Thank You"""
+    """Send Processing Complete with Arrival Date, Wet Weight, Dry Weight, Ratio, Padi Weight and Branch Name only in Thank You"""
     clean_prod = product_name or "Cardamom"
     branch_label = clean_branch_label(branch_name)
     lang = language_code or "en"
     padi_val = float(padi_weight or 0)
+    wet_val = float(raw_weight or 0)
+    arrival_str = format_date_str(arrival_date)
+    ratio_str = f"{(wet_val / dry_weight):.2f} : 1" if wet_val > 0 and dry_weight > 0 else "-"
 
-    # 1. Try v7 (with Italic Blockquote Disclaimer: > _..._, explicit Padi Weight line)
+    # 1. Try v8 (With Arrival Date, Wet Weight, Dry Weight, Wet:Dry Ratio, Padi Weight & Italic Blockquote Disclaimer)
+    res_v8 = await send_whatsapp_template(
+        to_phone=to_phone,
+        template_name="e3_drying_completed_v8",
+        parameters=[
+            customer_name,
+            clean_prod,
+            batch_no,
+            arrival_str,
+            f"{wet_val:,.1f}",
+            f"{dry_weight:,.2f}",
+            ratio_str,
+            f"{padi_val:,.2f}",
+            branch_label
+        ],
+        language_code=lang
+    )
+    if res_v8.get("success"):
+        return res_v8
+
+    # 2. Fallback to v7 (with Italic Blockquote Disclaimer: > _..._, explicit Padi Weight line)
     res_v7 = await send_whatsapp_template(
         to_phone=to_phone,
         template_name="e3_drying_completed_v7",

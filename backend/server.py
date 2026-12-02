@@ -2181,7 +2181,9 @@ async def stop_machine(mid: str, body: MachineStopIn, user: dict = Depends(get_c
                         dry_weight=float(dry_wt),
                         branch_name=br.get("name", "Main Plant") if br else "Main Plant",
                         language_code=cust.get("preferred_language") or "en",
-                        padi_weight=float(padi_wt)
+                        padi_weight=float(padi_wt),
+                        arrival_date=updated_b.get("arrival_date") or updated_b.get("created_at"),
+                        raw_weight=float(updated_b.get("raw_weight") or 0)
                     )
                 )
                 logger.info(f"Queued WhatsApp drying completed for {cust.get('name')} ({phone})")
@@ -3142,7 +3144,9 @@ async def update_batch_status(bid: str, body: BatchStatusUpdate,
                         dry_weight=float(dry_wt),
                         branch_name=br.get("name", "Main Plant") if br else "Main Plant",
                         language_code=cust.get("preferred_language") or "en",
-                        padi_weight=float(padi_wt)
+                        padi_weight=float(padi_wt),
+                        arrival_date=b.get("arrival_date") or b.get("created_at"),
+                        raw_weight=float(upd.get("raw_weight") or b.get("raw_weight") or 0)
                     )
                 )
                 logger.info(f"Queued WhatsApp drying completed alert for {cust.get('name')} ({phone})")

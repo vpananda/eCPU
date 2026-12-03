@@ -1,32 +1,33 @@
-import React, { useEffect, useRef } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { View, Text, StyleSheet, Image, Animated, Easing, StatusBar, Platform } from "react-native";
+import { LinearGradient } from "expo-linear-gradient";
 import { useRouter } from "expo-router";
 import { useAuth } from "@/src/auth";
-import { colors, radius, spacing } from "@/src/theme";
+import { radius, spacing } from "@/src/theme";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 
-const LOGO = require("../assets/images/e3logo.png");
+const LOGO = require("../assets/images/e3logo-transparent.png");
 
 export default function Index() {
   const { user, loading } = useAuth();
   const router = useRouter();
+  const [minSplashDone, setMinSplashDone] = useState(false);
 
   const fadeAnim = useRef(new Animated.Value(0)).current;
-  const scaleAnim = useRef(new Animated.Value(0.92)).current;
+  const scaleAnim = useRef(new Animated.Value(0.94)).current;
   const progressAnim = useRef(new Animated.Value(0)).current;
 
   useEffect(() => {
-    // Intro animation: Smooth fade in & slight scale up
     Animated.parallel([
       Animated.timing(fadeAnim, {
         toValue: 1,
-        duration: 800,
+        duration: 650,
         useNativeDriver: Platform.OS !== "web",
       }),
       Animated.spring(scaleAnim, {
         toValue: 1,
-        friction: 6,
-        tension: 40,
+        friction: 7,
+        tension: 42,
         useNativeDriver: Platform.OS !== "web",
       }),
       Animated.timing(progressAnim, {
@@ -36,20 +37,21 @@ export default function Index() {
         useNativeDriver: false,
       }),
     ]).start();
+
+    const minTimer = setTimeout(() => {
+      setMinSplashDone(true);
+    }, 1300);
+    return () => clearTimeout(minTimer);
   }, [fadeAnim, scaleAnim, progressAnim]);
 
-  // Route fallback if _layout RouteGuard has not triggered
   useEffect(() => {
-    if (loading) return;
-    const timer = setTimeout(() => {
-      if (user) {
-        router.replace("/(tabs)/dashboard");
-      } else {
-        router.replace("/login");
-      }
-    }, 600);
-    return () => clearTimeout(timer);
-  }, [user, loading, router]);
+    if (loading || !minSplashDone) return;
+    if (user) {
+      router.replace("/(tabs)/dashboard");
+    } else {
+      router.replace("/login");
+    }
+  }, [user, loading, minSplashDone, router]);
 
   const progressWidth = progressAnim.interpolate({
     inputRange: [0, 1],
@@ -57,27 +59,20 @@ export default function Index() {
   });
 
   return (
-    <View style={styles.container}>
-      <StatusBar barStyle="light-content" backgroundColor="#0B2B1B" />
+    <LinearGradient
+      colors={["#F7FBF8", "#F5F9F6", "#EDF5F0"]}
+      locations={[0, 0.55, 1]}
+      style={styles.container}
+    >
+      <StatusBar barStyle="dark-content" backgroundColor="#F7FBF8" />
 
-      {/* Ambient background decoration */}
-      <View style={styles.ambientCircleTop} />
-      <View style={styles.ambientCircleBottom} />
-
-      {/* Main Content */}
+      {/* Center Brand Emblem & Title */}
       <Animated.View style={[styles.content, { opacity: fadeAnim, transform: [{ scale: scaleAnim }] }]}>
-        {/* Logo Card with soft glowing border */}
-        <View style={styles.logoCardWrapper}>
-          <View style={styles.logoGlow} />
-          <View style={styles.logoCard}>
-            <Image source={LOGO} style={styles.logoImg} resizeMode="contain" />
-          </View>
-        </View>
+        <Image source={LOGO} style={styles.logoImg} resizeMode="contain" />
 
-        {/* Company Title */}
-        <Text style={styles.brandTitle}>E3 AGRO SOLUTIONS</Text>
+        <Text style={styles.brandTitle}>E3 Agro</Text>
+        <Text style={styles.brandSub}>SOLUTIONS</Text>
 
-        {/* Primary Tagline */}
         <View style={styles.taglineRow}>
           <Text style={styles.taglineText}>ENERGY</Text>
           <View style={styles.taglineDot} />
@@ -86,60 +81,32 @@ export default function Index() {
           <Text style={styles.taglineText}>ENVIRONMENT</Text>
         </View>
 
-        {/* Subtitle Badge */}
-        <View style={styles.badgePill}>
-          <MaterialCommunityIcons name="leaf" size={13} color="#A7F3D0" style={{ marginRight: 5 }} />
-          <Text style={styles.badgeText}>Post Harvest Processing Unit</Text>
-        </View>
-
-        {/* Progress Bar Container */}
         <View style={styles.progressContainer}>
           <View style={styles.progressTrack}>
             <Animated.View style={[styles.progressBar, { width: progressWidth }]} />
           </View>
-          <Text style={styles.loadingText}>Initializing secure drying telemetry...</Text>
         </View>
       </Animated.View>
 
-      {/* Professional Footer */}
+      {/* Subtle Minimal Footer */}
       <View style={styles.footer}>
-        <View style={styles.editionPill}>
-          <MaterialCommunityIcons name="shield-check" size={12} color="#6EE7B7" style={{ marginRight: 4 }} />
-          <Text style={styles.editionText}>Enterprise Cloud Edition</Text>
+        <View style={styles.badgeRow}>
+          <MaterialCommunityIcons name="leaf" size={13} color="#2E7D32" />
+          <Text style={styles.badgeText}>Post Harvest Processing Unit</Text>
         </View>
-        <Text style={styles.copyrightText}>E3 Smart Drying Plant Manager • v1.0</Text>
+        <Text style={styles.copyrightText}>E3 Smart Drying Plant Manager</Text>
       </View>
-    </View>
+    </LinearGradient>
   );
 }
 
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: "#0B2B1B",
     alignItems: "center",
     justifyContent: "space-between",
     paddingVertical: spacing.xxl || 48,
     paddingHorizontal: spacing.xl,
-    position: "relative",
-  },
-  ambientCircleTop: {
-    position: "absolute",
-    width: 380,
-    height: 380,
-    borderRadius: 190,
-    backgroundColor: "rgba(46, 125, 50, 0.22)",
-    top: -120,
-    right: -100,
-  },
-  ambientCircleBottom: {
-    position: "absolute",
-    width: 440,
-    height: 440,
-    borderRadius: 220,
-    backgroundColor: "rgba(16, 185, 129, 0.12)",
-    bottom: -160,
-    left: -120,
   },
   content: {
     flex: 1,
@@ -147,128 +114,85 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     width: "100%",
   },
-  logoCardWrapper: {
-    position: "relative",
-    alignItems: "center",
-    justifyContent: "center",
-    marginBottom: spacing.xl,
-  },
-  logoGlow: {
-    position: "absolute",
-    width: 170,
-    height: 170,
-    borderRadius: 85,
-    backgroundColor: "rgba(52, 211, 153, 0.25)",
-  },
-  logoCard: {
-    width: 140,
-    height: 140,
-    borderRadius: 70,
-    backgroundColor: "#ffffff",
-    alignItems: "center",
-    justifyContent: "center",
-    borderWidth: 3.5,
-    borderColor: "#E8F5E9",
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 10 },
-    shadowOpacity: 0.35,
-    shadowRadius: 16,
-    elevation: 12,
-  },
   logoImg: {
-    width: 96,
-    height: 96,
+    width: 156,
+    height: 156,
+    marginBottom: 20,
   },
   brandTitle: {
-    fontSize: 24,
-    fontWeight: "900",
-    color: "#ffffff",
-    letterSpacing: 1.5,
+    fontSize: 30,
+    fontWeight: "800",
+    color: "#1F5124",
+    letterSpacing: 2.2,
     textAlign: "center",
-    marginBottom: 8,
+  },
+  brandSub: {
+    fontSize: 12,
+    fontWeight: "700",
+    color: "#4B7A50",
+    letterSpacing: 4.5,
+    marginTop: 4,
+    marginBottom: 18,
   },
   taglineRow: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
     gap: 8,
-    marginBottom: spacing.md,
+    marginBottom: 34,
   },
   taglineText: {
-    fontSize: 11,
-    fontWeight: "800",
-    color: "#A7F3D0",
-    letterSpacing: 1.2,
+    fontSize: 10.5,
+    fontWeight: "700",
+    color: "#527958",
+    letterSpacing: 1.3,
   },
   taglineDot: {
     width: 4,
     height: 4,
     borderRadius: 2,
-    backgroundColor: "#34D399",
-  },
-  badgePill: {
-    flexDirection: "row",
-    alignItems: "center",
-    backgroundColor: "rgba(16, 185, 129, 0.18)",
-    paddingHorizontal: 14,
-    paddingVertical: 6,
-    borderRadius: radius.pill,
-    borderWidth: 1,
-    borderColor: "rgba(52, 211, 153, 0.35)",
-    marginBottom: 40,
-  },
-  badgeText: {
-    fontSize: 12,
-    fontWeight: "700",
-    color: "#D1FAE5",
-    letterSpacing: 0.4,
+    backgroundColor: "#5BB8F5",
   },
   progressContainer: {
-    width: "72%",
-    maxWidth: 260,
+    width: "48%",
+    maxWidth: 180,
     alignItems: "center",
-    marginTop: 10,
   },
   progressTrack: {
     width: "100%",
-    height: 4,
-    backgroundColor: "rgba(255, 255, 255, 0.15)",
+    height: 3.5,
+    backgroundColor: "#DDECE1",
     borderRadius: 2,
     overflow: "hidden",
   },
   progressBar: {
     height: "100%",
-    backgroundColor: "#34D399",
+    backgroundColor: "#2E7D32",
     borderRadius: 2,
-  },
-  loadingText: {
-    fontSize: 11,
-    color: "rgba(209, 250, 229, 0.8)",
-    marginTop: 10,
-    fontWeight: "600",
-    textAlign: "center",
   },
   footer: {
     alignItems: "center",
-    gap: 6,
+    gap: 4,
   },
-  editionPill: {
+  badgeRow: {
     flexDirection: "row",
     alignItems: "center",
-    backgroundColor: "rgba(255, 255, 255, 0.08)",
-    paddingHorizontal: 10,
-    paddingVertical: 3,
+    gap: 5,
+    backgroundColor: "#E8F4EC",
+    paddingHorizontal: 12,
+    paddingVertical: 5,
     borderRadius: radius.pill,
   },
-  editionText: {
-    fontSize: 10,
+  badgeText: {
+    fontSize: 11.5,
     fontWeight: "700",
-    color: "#A7F3D0",
-    letterSpacing: 0.4,
+    color: "#235B27",
+    letterSpacing: 0.3,
   },
   copyrightText: {
     fontSize: 11,
-    color: "rgba(255, 255, 255, 0.45)",
+    color: "#7A9480",
     fontWeight: "500",
+    marginTop: 2,
   },
 });

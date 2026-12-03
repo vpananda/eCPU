@@ -26,11 +26,12 @@ function RouteGuard() {
 
   useEffect(() => {
     if (loading) return;
-    const inTabs = segments[0] === "(tabs)";
+    const onIndex = !segments[0];
     const onLogin = segments[0] === "login";
+    if (onIndex) return; // Let index.tsx display the branded splash screen before navigating
     if (!user && !onLogin) {
       router.replace("/login");
-    } else if (user && (onLogin || !segments[0])) {
+    } else if (user && onLogin) {
       router.replace("/(tabs)/dashboard");
     }
   }, [user, loading, segments, router]);

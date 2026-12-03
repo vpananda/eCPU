@@ -4587,8 +4587,8 @@ async def get_cash_register_summary(
     ct_row = ct_rows[0] if ct_rows else {}
 
     # 3. Expenses (Cash vs Other Modes, excluding Bank Deposit if any existed in expenses)
-    e_where = ["category NOT ILIKE '%Bank Deposit%'", "category NOT ILIKE '%Transfer to Company%'"]
-    e_params = []
+    e_where = ["category NOT ILIKE %s", "category NOT ILIKE %s"]
+    e_params = ["%Bank Deposit%", "%Transfer to Company%"]
     if target_branch:
         e_where.append("branch_id = %s::uuid")
         e_params.append(target_branch)
@@ -6855,9 +6855,9 @@ async def generate_branch_daily_summary(branch_id: str, target_date_str: Optiona
         FROM public.expenses
         WHERE branch_id = %s::uuid
           AND COALESCE(expense_date, created_at::date) = %s::date
-          AND category NOT ILIKE '%Bank Deposit%'
+          AND category NOT ILIKE %s
     """
-    exp_rows = await db.query(exp_sql, [branch_id, cur_date_str])
+    exp_rows = await db.query(exp_sql, [branch_id, cur_date_str, "%Bank Deposit%"])
     exp_row = exp_rows[0] if exp_rows else {}
     day_expenses = float(exp_row.get("day_expenses", 0.0))
 
@@ -7107,7 +7107,7 @@ async def dispatch_daily_reports(
             b_phones = [clean_phone_number(p.strip()) for p in (b.get("report_phones") or "").replace(";", ",").split(",") if p.strip()]
             try:
                 incharges = await db.query(
-                    "SELECT mobile FROM public.profiles WHERE branch_id = %s AND role::text IN ('Store Incharge', 'Manager')",
+                    "SELECT mobile FROM public.profiles WHERE branch_id = %s AND role::text IN ('Store Incharge', 'Manager', 'Supervisor')",
                     (target_branch_id,)
                 )
                 for inc in (incharges or []):
@@ -7160,7 +7160,7 @@ async def dispatch_daily_reports(
         # Automatically include active Store Incharge & Manager profiles for this branch
         try:
             incharges = await db.query(
-                "SELECT mobile FROM public.profiles WHERE branch_id = %s AND role::text IN ('Store Incharge', 'Manager')",
+                "SELECT mobile FROM public.profiles WHERE branch_id = %s AND role::text IN ('Store Incharge', 'Manager', 'Supervisor')",
                 (bid,)
             )
             for inc in (incharges or []):

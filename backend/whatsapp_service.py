@@ -671,13 +671,18 @@ async def send_daily_summary_whatsapp(
     fin_summary: str,
     full_message_text: str = "",
     branch_breakdown: str = "",
-    recipient_name: str = "Director / Manager"
+    recipient_name: str = "Director / Manager",
+    completed_summary: str = "",
+    billing_summary: str = "",
+    collections_summary: str = "",
+    cashflow_summary: str = "",
+    branch_lines: Optional[List[str]] = None
 ) -> Dict[str, Any]:
     """
     Sends daily operational summary to a recipient.
-    For All Branches (Executives/Directors): Uses approved 'e3_executive_summary_v1' with full branch breakdown.
-    For Individual Branches: Uses approved 'e3_daily_summary_v1' personalized with recipient name.
-    Falls back to direct freeform text if template fails.
+    For All Branches (Executives/Directors): Uses clean 'e3_executive_summary_v2' (fallback: v1).
+    For Individual Branches: Uses clean 'e3_daily_summary_v3' (fallback: v1).
+    Falls back to direct freeform text if templates fail.
     """
     clean_to = clean_phone_number(to_phone)
     if not clean_to:
@@ -685,8 +690,35 @@ async def send_daily_summary_whatsapp(
 
     # 1. Primary: Use Meta-approved Utility templates (guarantees delivery outside 24-hr window)
     try:
-        if branch_name == "All Branches" and branch_breakdown:
-            # Use dedicated executive summary template with branch breakdown
+        if branch_name == "All Branches" and (branch_lines or branch_breakdown):
+            # Try clean v2 executive report first (11 structured variables, 1 line per branch)
+            if branch_lines:
+                padded_lines = list(branch_lines[:3])
+                while len(padded_lines) < 3:
+                    padded_lines.append("-")
+                tpl_v2 = await send_whatsapp_template(
+                    to_phone=clean_to,
+                    template_name="e3_executive_summary_v2",
+                    parameters=[
+                        date_display,
+                        arr_summary,
+                        dryers_summary,
+                        completed_summary or "0.0 KG Dry",
+                        deliv_summary,
+                        billing_summary or "Rs. 0",
+                        collections_summary or "Rs. 0",
+                        cashflow_summary or "Exp: Rs. 0 | Bank: Rs. 0",
+                        padded_lines[0],
+                        padded_lines[1],
+                        padded_lines[2],
+                    ],
+                    language_code="en"
+                )
+                if tpl_v2.get("success"):
+                    return tpl_v2
+                logger.info(f"e3_executive_summary_v2 fallback ({tpl_v2.get('error')}), trying v1")
+
+            # Fallback to v1 executive template
             tpl_res = await send_whatsapp_template(
                 to_phone=clean_to,
                 template_name="e3_executive_summary_v1",
@@ -696,11 +728,34 @@ async def send_daily_summary_whatsapp(
                     dryers_summary,
                     deliv_summary,
                     fin_summary,
-                    branch_breakdown
+                    branch_breakdown or " | ".join(branch_lines or [])
                 ],
                 language_code="en"
             )
         else:
+            # Try clean v3 branch daily report first (10 structured variables)
+            tpl_v3 = await send_whatsapp_template(
+                to_phone=clean_to,
+                template_name="e3_daily_summary_v3",
+                parameters=[
+                    branch_name,
+                    date_display,
+                    recipient_name or "Branch Manager",
+                    arr_summary,
+                    dryers_summary,
+                    completed_summary or "0.0 KG Dry",
+                    deliv_summary,
+                    billing_summary or "Rs. 0",
+                    collections_summary or "Rs. 0",
+                    cashflow_summary or "Exp: Rs. 0 | Bank: Rs. 0",
+                ],
+                language_code="en"
+            )
+            if tpl_v3.get("success"):
+                return tpl_v3
+            logger.info(f"e3_daily_summary_v3 fallback ({tpl_v3.get('error')}), trying v1")
+
+            # Fallback to v1 branch template
             tpl_res = await send_whatsapp_template(
                 to_phone=clean_to,
                 template_name="e3_daily_summary_v1",

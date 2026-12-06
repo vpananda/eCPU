@@ -1409,6 +1409,49 @@ async def seed():
         })
 
 
+async def claim_daily_report_slot(today_str: str) -> bool:
+    """
+    Atomically claims today's daily report slot in PostgreSQL using a row-locked UPDATE.
+    Guarantees at-most-once dispatch per day even if multiple Render workers, local instances,
+    or external cron webhooks fire at the exact same second.
+    """
+    sql = """
+        UPDATE public.settings
+        SET value = jsonb_set(
+            COALESCE(value, '{}'::jsonb),
+            '{last_sent_date}',
+            to_jsonb(%s::text),
+            true
+        )
+        WHERE key = 'daily_report_settings'
+          AND COALESCE(value->>'last_sent_date', '') != %s
+          AND COALESCE((value->>'enabled')::boolean, true) = true
+        RETURNING key
+    """
+    rows = await db.query(sql, [today_str, today_str])
+    fast_cache.clear()
+    return len(rows) > 0
+
+
+async def release_daily_report_slot(today_str: str, prev_date: str) -> None:
+    """Reverts last_sent_date only if it still holds today_str (used on unexpected dispatch crash)."""
+    try:
+        sql = """
+            UPDATE public.settings
+            SET value = jsonb_set(
+                COALESCE(value, '{}'::jsonb),
+                '{last_sent_date}',
+                to_jsonb(%s::text),
+                true
+            )
+            WHERE key = 'daily_report_settings'
+              AND COALESCE(value->>'last_sent_date', '') = %s
+        """
+        await db.execute(sql, [prev_date or "", today_str])
+    except Exception as ex:
+        logger.error(f"Failed to release daily report slot for {today_str}: {ex}")
+
+
 async def daily_report_scheduler_worker():
     """Background worker that runs every 60 seconds to check if current IST time matches the configured daily WhatsApp status report time."""
     logger.info("Daily WhatsApp status report scheduler worker started.")
@@ -1428,17 +1471,18 @@ async def daily_report_scheduler_worker():
 
             # Trigger if enabled, current time has reached or passed scheduled send_time, and not yet sent today
             if enabled and now_hm >= send_time and last_sent_date != today_str:
+                # Atomically claim today's slot BEFORE dispatching so parallel workers/crons cannot duplicate
+                claimed = await claim_daily_report_slot(today_str)
+                if not claimed:
+                    logger.info(f"Daily WhatsApp report for {today_str} already claimed by another worker/trigger; skipping.")
+                    continue
                 logger.info(f"Triggering scheduled daily WhatsApp status reports at {now_hm} IST for date {today_str} (configured send_time: {send_time})...")
                 try:
                     res = await dispatch_daily_reports()
-                    settings["last_sent_date"] = today_str
-                    await db.settings.update_one(
-                        {"key": "daily_report_settings"},
-                        {"$set": {"value": settings}}
-                    )
                     logger.info(f"Scheduled daily WhatsApp status reports dispatched successfully for date {today_str}: {res}")
                 except Exception as ex:
                     logger.error(f"Error during scheduled dispatch_daily_reports for date {today_str}: {ex}")
+                    await release_daily_report_slot(today_str, last_sent_date)
         except asyncio.CancelledError:
             break
         except Exception as e:
@@ -6869,61 +6913,80 @@ async def generate_branch_daily_summary(branch_id: str, target_date_str: Optiona
     dt_obj = datetime.strptime(cur_date_str, "%Y-%m-%d")
     date_display = dt_obj.strftime("%d-%b-%Y")
     time_display = now_ist.strftime("%I:%M %p")
-    
-    fin_summary = f"Billed: Rs. {deliv_billed:,.0f} | Recv: Rs. {total_collected:,.0f}" if inc_fin else "Not included"
+
+    def _lot_lbl(n: int) -> str:
+        return f"{n} Lot" if n == 1 else f"{n} Lots"
+
+    # Clean, concise strings for Branch Daily Report (e3_daily_summary_v3)
+    arr_clean = f"{total_arr_weight:,.1f} KG ({_lot_lbl(total_arr_lots)})" if total_arr_lots > 0 else "No arrival"
+    dryers_clean = (
+        f"{running_machines} Running ({running_weight:,.1f} KG Wet)"
+        if running_machines > 0
+        else "0 Running (Idle)"
+    )
+    completed_clean = (
+        f"{comp_dry_weight:,.1f} KG Dry ({_lot_lbl(comp_lots)})"
+        if comp_lots > 0
+        else "0.0 KG Dry"
+    )
+    deliv_clean = (
+        f"{deliv_dry_weight:,.1f} KG Dry ({_lot_lbl(deliv_lots)})"
+        if deliv_lots > 0
+        else "No delivery"
+    )
+    billing_str = f"Rs. {deliv_billed:,.0f}" if inc_fin else "Not included"
+    collections_str = f"Rs. {total_collected:,.0f}" if inc_fin else "Not included"
+    cashflow_str = f"Exp: Rs. {day_expenses:,.0f} | Bank: Rs. {bank_deposit:,.0f}" if inc_fin else "Not included"
+    fin_summary = f"Billed: {billing_str} | Recv: {collections_str}" if inc_fin else "Not included"
 
     financials_text = ""
     if inc_fin:
         financials_text = (
-            f"\n💰 *4. BILLING & COLLECTIONS*\n"
-            f"• Day Billing: *₹{deliv_billed:,.2f}*\n"
-            f"• Day Collections: *₹{total_collected:,.2f}*\n"
+            f"\n*2. FINANCIAL SUMMARY*\n"
+            f"• Day Billing: *{billing_str}*\n"
+            f"• Collections: *{collections_str}*\n"
+            f"• Expenses / Bank: *{cashflow_str}*\n"
         )
-        if ho_inflow > 0 or bank_deposit > 0 or day_expenses > 0:
-            financials_text += (
-                f"\n💵 *5. CASH FLOW & BANK REMITTANCE*\n"
-                f"• Company Funds Recv (+): *₹{ho_inflow:,.2f}*\n"
-                f"• Branch Expenses (-): *₹{day_expenses:,.2f}*\n"
-                f"• Deposited to Bank (-): *₹{bank_deposit:,.2f}*\n"
-            )
 
     message = (
-        f"🌿 *E3 AGRO — DAILY SUMMARY*\n"
-        f"📍 *Branch: {branch_name.upper()}*\n"
-        f"📅 *Date: {date_display} ({time_display})*\n"
-        f"━━━━━━━━━━━━━━━━━━━━━━\n\n"
-        f"📥 *1. ARRIVALS RECEIVED TODAY*\n"
-        f"• Total Lots: *{total_arr_lots} Lots* ({total_arr_bags} Bags)\n"
-        f"• Total Wet Weight: *{total_arr_weight:,.2f} KG*\n"
-        f"{arr_breakdown}\n\n"
-        f"🔥 *2. DRYER PROCESSING STATUS*\n"
-        f"• Active Running: *{running_machines} Dryers* ({running_weight:,.2f} KG Wet)\n"
-        f"• Completed Today: *{comp_lots} Batches* ({comp_dry_weight:,.2f} KG Dry)\n"
-        f"• Machines: {total_machines - avail_machines} In-Use / {avail_machines} Available\n\n"
-        f"📦 *3. DELIVERIES TODAY*\n"
-        f"• Produce Delivered: *{deliv_lots} Batches*\n"
-        f"• Dry Dispatched: *{deliv_dry_weight:,.2f} KG*\n"
-        f"{deliv_breakdown}\n"
-        f"{financials_text}"
-        f"━━━━━━━━━━━━━━━━━━━━━━\n"
-        f"_Auto-generated by E3 Agro_"
+        f"*E3 AGRO — BRANCH DAILY REPORT*\n"
+        f"📍 Branch: *{branch_name}*\n"
+        f"📅 Date: {date_display} ({time_display})\n\n"
+        f"*1. OPERATIONS SUMMARY*\n"
+        f"• Wet Arrivals: *{arr_clean}*\n"
+        f"• Active Dryers: *{dryers_clean}*\n"
+        f"• Drying Completed: *{completed_clean}*\n"
+        f"• Delivered: *{deliv_clean}*\n"
+        f"{financials_text}\n"
+        f"_Automated Daily Report • E3 Agro_"
     )
     
     return {
         "branch_id": branch_id,
         "branch_name": branch_name,
         "date": cur_date_str,
+        "date_display": date_display,
         "total_arr_weight": total_arr_weight,
         "total_arr_lots": total_arr_lots,
-        "arr_summary": arr_summary,
+        "arr_summary": arr_clean,
         "running_machines": running_machines,
+        "running_weight": running_weight,
+        "comp_lots": comp_lots,
         "comp_dry_weight": comp_dry_weight,
-        "dryers_summary": dryers_summary,
+        "dryers_summary": dryers_clean,
+        "completed_summary": completed_clean,
         "deliv_dry_weight": deliv_dry_weight,
         "deliv_lots": deliv_lots,
-        "deliv_summary": deliv_summary,
+        "deliv_summary": deliv_clean,
         "deliv_billed": deliv_billed,
         "total_collected": total_collected,
+        "day_expenses": day_expenses,
+        "bank_deposit": bank_deposit,
+        "ho_inflow": ho_inflow,
+        "inc_fin": inc_fin,
+        "billing_summary": billing_str,
+        "collections_summary": collections_str,
+        "cashflow_summary": cashflow_str,
         "fin_summary": fin_summary,
         "report_phones": branch.get("report_phones", ""),
         "message": message
@@ -6931,109 +6994,96 @@ async def generate_branch_daily_summary(branch_id: str, target_date_str: Optiona
 
 
 def generate_consolidated_daily_summary(summaries: list) -> dict:
-    """Builds a single consolidated daily operational summary covering all branches."""
+    """Builds a single clean executive daily summary covering all branches."""
     ist_tz = timezone(timedelta(hours=5, minutes=30))
     now_ist = datetime.now(timezone.utc).astimezone(ist_tz)
-    date_display = now_ist.strftime("%d-%b-%Y")
-    time_display = now_ist.strftime("%I:%M %p")
+    date_display = (summaries[0].get("date_display") if summaries else None) or now_ist.strftime("%d-%b-%Y")
+    inc_fin = summaries[0].get("inc_fin", True) if summaries else True
+
+    def _lot_lbl(n: int) -> str:
+        return f"{n} Lot" if n == 1 else f"{n} Lots"
 
     total_wet = sum(s.get("total_arr_weight", 0.0) for s in summaries)
     total_lots = sum(s.get("total_arr_lots", 0) for s in summaries)
     total_running = sum(s.get("running_machines", 0) for s in summaries)
+    total_comp_lots = sum(s.get("comp_lots", 0) for s in summaries)
     total_comp_dry = sum(s.get("comp_dry_weight", 0.0) for s in summaries)
+    total_deliv_lots = sum(s.get("deliv_lots", 0) for s in summaries)
     total_deliv_dry = sum(s.get("deliv_dry_weight", 0.0) for s in summaries)
     total_deliv_billed = sum(s.get("deliv_billed", 0.0) for s in summaries)
     total_collected = sum(s.get("total_collected", 0.0) for s in summaries)
+    total_expenses = sum(s.get("day_expenses", 0.0) for s in summaries)
+    total_bank_deposit = sum(s.get("bank_deposit", 0.0) for s in summaries)
 
-    active_blocks = []
-    inactive_branches = []
+    # Clean consolidated metric strings (no redundant per-branch parentheticals)
+    arr_summary = f"{total_wet:,.1f} KG ({_lot_lbl(total_lots)})" if total_lots > 0 else "0.0 KG (No arrival)"
+    dryers_summary = f"{total_running} Running" if total_running > 0 else "0 Running (Idle)"
+    completed_summary = (
+        f"{total_comp_dry:,.1f} KG Dry ({_lot_lbl(total_comp_lots)})"
+        if total_comp_lots > 0
+        else "0.0 KG Dry"
+    )
+    deliv_summary = (
+        f"{total_deliv_dry:,.1f} KG Dry ({_lot_lbl(total_deliv_lots)})"
+        if total_deliv_lots > 0
+        else "0.0 KG Dry (0 Lots)"
+    )
+    billing_str = f"Rs. {total_deliv_billed:,.0f}" if inc_fin else "Not included"
+    collections_str = f"Rs. {total_collected:,.0f}" if inc_fin else "Not included"
+    cashflow_str = f"Exp: Rs. {total_expenses:,.0f} | Bank: Rs. {total_bank_deposit:,.0f}" if inc_fin else "Not included"
+    fin_summary = f"Billed: {billing_str} | Recv: {collections_str}" if inc_fin else "Not included"
 
+    # Build one crisp status line per branch (active branches first, idle branches last)
+    active_lines = []
+    idle_lines = []
     for s in summaries:
         b_name = s.get("branch_name", "Branch")
         arr_wt = s.get("total_arr_weight", 0.0)
         arr_lts = s.get("total_arr_lots", 0)
         run_m = s.get("running_machines", 0)
+        comp_wt = s.get("comp_dry_weight", 0.0)
         deliv_wt = s.get("deliv_dry_weight", 0.0)
-        deliv_bill = s.get("deliv_billed", 0.0)
-        col = s.get("total_collected", 0.0)
-
-        # Only detail branches with actual operational activity
-        if arr_wt > 0 or run_m > 0 or deliv_wt > 0 or deliv_bill > 0 or col > 0:
-            lines = [f"📍 *{b_name.upper()}*"]
-            if arr_wt > 0:
-                lines.append(f"• Arrivals: *{arr_wt:,.1f} KG* ({arr_lts} Lots)")
-            if run_m > 0:
-                lines.append(f"• Dryers: *{run_m} Running*")
-            if deliv_wt > 0:
-                lines.append(f"• Delivered: *{deliv_wt:,.1f} KG Dry*")
-            if deliv_bill > 0 or col > 0:
-                lines.append(f"• Billing: ₹{deliv_bill:,.0f} | Recv: ₹{col:,.0f}")
-            active_blocks.append("\n".join(lines))
+        parts = []
+        if arr_wt > 0:
+            parts.append(f"{arr_wt:,.1f} KG In ({_lot_lbl(arr_lts)})")
+        if run_m > 0:
+            parts.append(f"{run_m} {'Dryer' if run_m == 1 else 'Dryers'} Running")
+        if comp_wt > 0:
+            parts.append(f"{comp_wt:,.1f} KG Dried")
+        if deliv_wt > 0:
+            parts.append(f"{deliv_wt:,.1f} KG Delivered")
+        if parts:
+            active_lines.append(f"{b_name}: " + " · ".join(parts))
         else:
-            inactive_branches.append(b_name)
+            idle_lines.append(f"{b_name}: Idle (No activity)")
 
-    body_parts = []
-    if active_blocks:
-        body_parts.append("\n\n".join(active_blocks))
+    all_branch_lines = active_lines + idle_lines
+    if len(all_branch_lines) > 3:
+        branch_lines_3 = [all_branch_lines[0], all_branch_lines[1], " | ".join(all_branch_lines[2:])]
     else:
-        body_parts.append("_(No branch activity recorded today)_")
+        branch_lines_3 = list(all_branch_lines)
+        while len(branch_lines_3) < 3:
+            branch_lines_3.append("-")
 
-    if inactive_branches:
-        body_parts.append(f"💤 *Idle Branches (0 activity):* {', '.join(inactive_branches)}")
-
-    branches_text = "\n\n".join(body_parts)
+    branch_breakdown_line = "  |  ".join(all_branch_lines) if all_branch_lines else "No branch activity recorded today"
+    branch_bullet_text = "\n".join(f"• {line}" for line in (all_branch_lines or ["No branch activity recorded today"]))
 
     message = (
-        f"🌿 *E3 AGRO — DAILY EXECUTIVE SUMMARY*\n"
-        f"📅 *{date_display} ({time_display})*\n"
-        f"━━━━━━━━━━━━━━━━━━━━━━\n"
-        f"📊 *CONSOLIDATED TOTALS*\n"
-        f"• Wet Arrivals: *{total_wet:,.1f} KG ({total_lots} Lots)*\n"
-        f"• Active Dryers: *{total_running} Running*\n"
-        f"• Delivered: *{total_deliv_dry:,.1f} KG Dry*\n"
-        f"• Day Billing: *₹{total_deliv_billed:,.0f}* | Recv: *₹{total_collected:,.0f}*\n"
-        f"━━━━━━━━━━━━━━━━━━━━━━\n\n"
-        f"{branches_text}\n\n"
-        f"━━━━━━━━━━━━━━━━━━━━━━\n"
-        f"_Auto-generated by E3 Agro_"
+        f"*E3 AGRO — DAILY EXECUTIVE REPORT*\n"
+        f"📅 Date: {date_display}\n\n"
+        f"*1. OPERATIONS SUMMARY*\n"
+        f"• Wet Arrivals: *{arr_summary}*\n"
+        f"• Active Dryers: *{dryers_summary}*\n"
+        f"• Drying Completed: *{completed_summary}*\n"
+        f"• Delivered: *{deliv_summary}*\n\n"
+        f"*2. FINANCIAL SUMMARY*\n"
+        f"• Day Billing: *{billing_str}*\n"
+        f"• Collections: *{collections_str}*\n"
+        f"• Expenses / Bank: *{cashflow_str}*\n\n"
+        f"*3. BRANCH-WISE STATUS*\n"
+        f"{branch_bullet_text}\n\n"
+        f"_Automated Daily Report • E3 Agro_"
     )
-
-    # Compact single-line branch breakdown (safe for Meta template variables - no newlines)
-    active_arr = [f"{s.get('branch_name', 'Branch')}: {s.get('total_arr_weight', 0):,.0f} KG" for s in summaries if s.get("total_arr_weight", 0) > 0]
-    active_dry = [f"{s.get('branch_name', 'Branch')}: {s.get('running_machines', 0)}" for s in summaries if s.get("running_machines", 0) > 0]
-    active_del = [f"{s.get('branch_name', 'Branch')}: {s.get('deliv_dry_weight', 0):,.0f} KG" for s in summaries if s.get("deliv_dry_weight", 0) > 0]
-
-    arr_detail = f" ({' | '.join(active_arr)})" if active_arr else f" ({total_lots} Lots)"
-    dry_detail = f" ({' | '.join(active_dry)} Active)" if active_dry else ""
-    del_detail = f" ({' | '.join(active_del)})" if active_del else (f" (Idle: {', '.join(inactive_branches)})" if inactive_branches else "")
-
-    arr_summary = f"{total_wet:,.1f} KG{arr_detail}"
-    dryers_summary = f"{total_running} Running{dry_detail}"
-    deliv_summary = f"{total_deliv_dry:,.1f} KG Dry{del_detail}"
-    fin_summary = f"Billed: Rs. {total_deliv_billed:,.0f} | Recv: Rs. {total_collected:,.0f}"
-
-    # Build clean line-by-line branch breakdown
-    breakdown_parts = []
-    for s in summaries:
-        b_name = s.get("branch_name", "Branch")
-        arr_wt = s.get("total_arr_weight", 0.0)
-        arr_lts = s.get("total_arr_lots", 0)
-        run_m = s.get("running_machines", 0)
-        deliv_wt = s.get("deliv_dry_weight", 0.0)
-        if arr_wt > 0 or run_m > 0 or deliv_wt > 0:
-            parts = []
-            if arr_wt > 0:
-                parts.append(f"Arrivals: {arr_wt:,.1f} KG ({arr_lts} Lots)")
-            if run_m > 0:
-                parts.append(f"Dryers: {run_m} Running")
-            if deliv_wt > 0:
-                parts.append(f"Delivered: {deliv_wt:,.1f} KG Dry")
-            breakdown_parts.append(f"📍 {b_name.upper()}: " + " • ".join(parts))
-
-    if inactive_branches:
-        breakdown_parts.append(f"💤 Idle: {', '.join(inactive_branches)}")
-
-    branch_breakdown_line = "\u2028".join(breakdown_parts) if breakdown_parts else "(No branch activity recorded today)"
 
     return {
         "branch_id": "all",
@@ -7043,14 +7093,23 @@ def generate_consolidated_daily_summary(summaries: list) -> dict:
         "total_arr_weight": total_wet,
         "total_arr_lots": total_lots,
         "running_machines": total_running,
+        "comp_lots": total_comp_lots,
         "comp_dry_weight": total_comp_dry,
+        "deliv_lots": total_deliv_lots,
         "deliv_dry_weight": total_deliv_dry,
         "deliv_billed": total_deliv_billed,
         "total_collected": total_collected,
+        "day_expenses": total_expenses,
+        "bank_deposit": total_bank_deposit,
         "arr_summary": arr_summary,
         "dryers_summary": dryers_summary,
+        "completed_summary": completed_summary,
         "deliv_summary": deliv_summary,
+        "billing_summary": billing_str,
+        "collections_summary": collections_str,
+        "cashflow_summary": cashflow_str,
         "fin_summary": fin_summary,
+        "branch_lines": branch_lines_3,
         "branch_breakdown": branch_breakdown_line,
         "message": message
     }
@@ -7130,13 +7189,17 @@ async def dispatch_daily_reports(
                 res = await send_daily_summary_whatsapp(
                     to_phone=phone,
                     branch_name=b.get("name", "Branch"),
-                    date_display=summary.get("date", ""),
+                    date_display=summary.get("date_display") or summary.get("date", ""),
                     arr_summary=arr_summary,
                     dryers_summary=dryers_summary,
                     deliv_summary=deliv_summary,
                     fin_summary=fin_summary,
                     full_message_text=msg,
-                    recipient_name=user_name
+                    recipient_name=user_name,
+                    completed_summary=summary.get("completed_summary", ""),
+                    billing_summary=summary.get("billing_summary", ""),
+                    collections_summary=summary.get("collections_summary", ""),
+                    cashflow_summary=summary.get("cashflow_summary", "")
                 )
                 recipients.append({"phone": phone, "recipient_name": user_name, "result": res})
             except Exception as ex:
@@ -7186,13 +7249,17 @@ async def dispatch_daily_reports(
                     res = await send_daily_summary_whatsapp(
                         to_phone=phone,
                         branch_name=branch.get("name", "Branch"),
-                        date_display=summary.get("date", ""),
+                        date_display=summary.get("date_display") or summary.get("date", ""),
                         arr_summary=arr_s,
                         dryers_summary=dry_s,
                         deliv_summary=del_s,
                         fin_summary=fin_s,
                         full_message_text=msg,
-                        recipient_name=user_name
+                        recipient_name=user_name,
+                        completed_summary=summary.get("completed_summary", ""),
+                        billing_summary=summary.get("billing_summary", ""),
+                        collections_summary=summary.get("collections_summary", ""),
+                        cashflow_summary=summary.get("cashflow_summary", "")
                     )
                     recipients.append({"phone": phone, "recipient_name": user_name, "result": res})
                 except Exception as ex:
@@ -7217,7 +7284,12 @@ async def dispatch_daily_reports(
                     deliv_summary=consolidated["deliv_summary"],
                     fin_summary=consolidated["fin_summary"],
                     full_message_text=c_msg,
-                    branch_breakdown=consolidated.get("branch_breakdown", "")
+                    branch_breakdown=consolidated.get("branch_breakdown", ""),
+                    completed_summary=consolidated.get("completed_summary", ""),
+                    billing_summary=consolidated.get("billing_summary", ""),
+                    collections_summary=consolidated.get("collections_summary", ""),
+                    cashflow_summary=consolidated.get("cashflow_summary", ""),
+                    branch_lines=consolidated.get("branch_lines")
                 )
                 recipients.append({"phone": phone, "result": res})
             except Exception as ex:
@@ -7349,7 +7421,17 @@ async def trigger_daily_report_cron(
         send_time = settings.get("send_time", "21:00")
         last_sent = settings.get("last_sent_date", "")
 
-        # 1. If already sent today (and not forced)
+        # 1. If disabled (and not forced)
+        if not force and not enabled:
+            return {
+                "success": True,
+                "status": "disabled",
+                "date": today_str,
+                "server_time_ist": now_hm,
+                "message": "Daily WhatsApp report is currently disabled in settings."
+            }
+
+        # 2. If already sent today (and not forced)
         if not force and last_sent == today_str and not target_date:
             return {
                 "success": True,
@@ -7359,7 +7441,7 @@ async def trigger_daily_report_cron(
                 "message": f"Daily report for {today_str} was already dispatched today. Server keepalive active."
             }
 
-        # 2. If scheduled send_time has not yet arrived today (and not forced)
+        # 3. If scheduled send_time has not yet arrived today (and not forced)
         # Allows periodic keepalive cron jobs (e.g. every 30 mins) without triggering early in the morning
         if not force and not target_date and now_hm < send_time:
             return {
@@ -7371,14 +7453,34 @@ async def trigger_daily_report_cron(
                 "message": f"Server keepalive ping successful. Daily report is scheduled for {send_time} IST (current time: {now_hm} IST). It will dispatch automatically once {send_time} is reached."
             }
 
-        # 3. Dispatched!
-        results = await dispatch_daily_reports(target_date_str=today_str)
-        settings["last_sent_date"] = today_str
-        await db.settings.update_one(
-            {"key": "daily_report_settings"},
-            {"$set": {"value": settings}},
-            upsert=True
-        )
+        # 4. Atomically claim today's dispatch slot (unless forced or backfilling a specific target_date)
+        claimed = False
+        if not force and not target_date:
+            claimed = await claim_daily_report_slot(today_str)
+            if not claimed:
+                return {
+                    "success": True,
+                    "status": "already_sent_today",
+                    "date": today_str,
+                    "server_time_ist": now_hm,
+                    "message": f"Daily report for {today_str} was already claimed/dispatched by another worker."
+                }
+
+        # 5. Dispatched!
+        try:
+            results = await dispatch_daily_reports(target_date_str=today_str)
+        except Exception:
+            if claimed:
+                await release_daily_report_slot(today_str, last_sent)
+            raise
+
+        if force and not target_date:
+            settings["last_sent_date"] = today_str
+            await db.settings.update_one(
+                {"key": "daily_report_settings"},
+                {"$set": {"value": settings}},
+                upsert=True
+            )
         return {
             "success": True,
             "status": "dispatched",

@@ -656,7 +656,7 @@ class PostgresDBWrapper:
             max_idle=300.0,
             max_lifetime=1800.0,
             timeout=20.0,
-            kwargs={"row_factory": dict_row}
+            kwargs={"row_factory": dict_row, "prepare_threshold": None}
         )
         await self.pool.open()
 
@@ -2590,13 +2590,142 @@ async def delete_customer(cid: str, user: dict = Depends(require_roles("Admin"))
 
 
 # ---------------------------- BATCHES ----------------------------
+async def recompute_customer_balances(
+    customer_id: Optional[str],
+    persist: bool = True,
+    override_batch: Optional[dict] = None
+) -> dict:
+    """
+    Computes exact FIFO batch allocations for a customer using ALL of their payments
+    (both direct batch-linked payments and single consolidated customer-account payments).
+    When persist=True, updates any batches whose bill_amount/total_paid/balance_amount changed.
+    """
+    if not customer_id:
+        return {"total_billed": 0.0, "total_paid": 0.0, "overall_pending": 0.0, "net_balance": 0.0, "batches": {}}
+
+    cid = str(customer_id)
+    batch_rows = await db.query(
+        """
+        SELECT id::text as id, raw_weight, rate_per_kg, loading_charges, discount,
+               bill_amount, total_paid, balance_amount, arrival_date, created_at
+        FROM public.batches
+        WHERE customer_id = %s::uuid
+        ORDER BY COALESCE(arrival_date, created_at) ASC, created_at ASC, id ASC
+        """,
+        [cid]
+    )
+
+    batches_list = [dict(r) for r in (batch_rows or [])]
+    if override_batch and override_batch.get("id"):
+        ob_id = str(override_batch["id"])
+        found = False
+        for i, br in enumerate(batches_list):
+            if str(br["id"]) == ob_id:
+                batches_list[i] = {**br, **override_batch, "id": ob_id}
+                found = True
+                break
+        if not found:
+            batches_list.append({**override_batch, "id": ob_id})
+
+    pay_rows = await db.query(
+        "SELECT id::text as id, batch_id::text as batch_id, amount FROM public.payments WHERE customer_id = %s::uuid",
+        [cid]
+    )
+
+    batch_ids_set = {str(b["id"]) for b in batches_list}
+    direct_by_batch: Dict[str, float] = {}
+    pool_credit = 0.0
+    total_paid_all = 0.0
+
+    for pr in (pay_rows or []):
+        amt = float(pr.get("amount") or 0.0)
+        total_paid_all += amt
+        p_bid = str(pr["batch_id"]) if pr.get("batch_id") else None
+        if p_bid and p_bid in batch_ids_set:
+            direct_by_batch[p_bid] = round(direct_by_batch.get(p_bid, 0.0) + amt, 2)
+        else:
+            pool_credit = round(pool_credit + amt, 2)
+
+    # First pass: calculate bill_amount and apply direct batch-linked payments (roll any overpayment into pool)
+    calc_map: Dict[str, Dict[str, float]] = {}
+    total_billed = 0.0
+    for b in batches_list:
+        bid = str(b["id"])
+        raw = float(b.get("raw_weight") or 0)
+        rate = float(b.get("rate_per_kg") or 0)
+        loading = float(b.get("loading_charges") or 0)
+        discount = float(b.get("discount") or 0)
+        bill = round(raw * rate + loading - discount, 2)
+        total_billed += bill
+
+        direct_paid = direct_by_batch.get(bid, 0.0)
+        if direct_paid > bill and bill >= 0:
+            overflow = round(direct_paid - bill, 2)
+            pool_credit = round(pool_credit + overflow, 2)
+            paid_so_far = bill
+        else:
+            paid_so_far = direct_paid
+
+        calc_map[bid] = {
+            "bill_amount": bill,
+            "total_paid": round(paid_so_far, 2),
+            "balance_amount": round(bill - paid_so_far, 2),
+        }
+
+    # Second pass: allocate unallocated/consolidated customer payment pool FIFO (oldest batch first)
+    rem_pool = round(pool_credit, 2)
+    for b in batches_list:
+        if rem_pool <= 0:
+            break
+        bid = str(b["id"])
+        entry = calc_map[bid]
+        due = round(entry["bill_amount"] - entry["total_paid"], 2)
+        if due <= 0:
+            continue
+        alloc = min(rem_pool, due)
+        entry["total_paid"] = round(entry["total_paid"] + alloc, 2)
+        entry["balance_amount"] = round(entry["bill_amount"] - entry["total_paid"], 2)
+        rem_pool = round(rem_pool - alloc, 2)
+
+    if persist:
+        for b in batches_list:
+            bid = str(b["id"])
+            entry = calc_map[bid]
+            old_bill = round(float(b.get("bill_amount") or 0), 2)
+            old_paid = round(float(b.get("total_paid") or 0), 2)
+            old_bal = round(float(b.get("balance_amount") or 0), 2)
+            if old_bill != entry["bill_amount"] or old_paid != entry["total_paid"] or old_bal != entry["balance_amount"]:
+                await db.execute(
+                    "UPDATE public.batches SET bill_amount = %s, total_paid = %s, balance_amount = %s WHERE id = %s::uuid",
+                    [entry["bill_amount"], entry["total_paid"], entry["balance_amount"], bid]
+                )
+
+    total_billed = round(total_billed, 2)
+    total_paid_all = round(total_paid_all, 2)
+    net_balance = round(total_billed - total_paid_all, 2)
+    return {
+        "total_billed": total_billed,
+        "total_paid": total_paid_all,
+        "overall_pending": round(max(0.0, net_balance), 2),
+        "net_balance": net_balance,
+        "batches": calc_map,
+    }
+
+
 async def recompute_batch_totals(batch: dict) -> dict:
     raw = float(batch.get("raw_weight") or 0)
     rate = float(batch.get("rate_per_kg") or 0)
     loading = float(batch.get("loading_charges") or 0)
     discount = float(batch.get("discount") or 0)
-    
     bill_amount = round(raw * rate + loading - discount, 2)
+
+    cid = batch.get("customer_id")
+    bid = str(batch["id"]) if batch.get("id") else None
+    if cid and bid:
+        res = await recompute_customer_balances(str(cid), persist=False, override_batch=batch)
+        if bid in res["batches"]:
+            return res["batches"][bid]
+
     payments = await db.payments.find({"batch_id": batch["id"]}, {"_id": 0}).to_list(500)
     total_paid = round(sum(float(p["amount"]) for p in payments), 2)
     return {
@@ -2871,7 +3000,7 @@ async def create_batch(body: BatchIn, user: dict = Depends(get_current_user)):
     })
     await db.batches.insert_one(dict(b))
 
-    # Record advance as a payment (if any)
+    # Record advance as a payment (if any) and sync customer FIFO balances (applies existing advance credit too)
     if body.advance_paid > 0:
         pay = {
             "id": str(uuid.uuid4()), "batch_id": bid, "amount": body.advance_paid,
@@ -2881,8 +3010,8 @@ async def create_batch(body: BatchIn, user: dict = Depends(get_current_user)):
             "created_at": now_utc().isoformat(), "created_by": user["id"],
         }
         await db.payments.insert_one(dict(pay))
-        totals = await recompute_batch_totals(b)
-        await db.batches.update_one({"id": bid}, {"$set": totals})
+    if b.get("customer_id"):
+        await recompute_customer_balances(str(b["customer_id"]), persist=True)
 
     await audit("create", "batch", bid, user, None, {"batch_no": b["batch_no"]})
 
@@ -3509,43 +3638,31 @@ async def bulk_deliver_batches(body: BulkDeliveryIn, user: dict = Depends(get_cu
         combined_bill += float(totals.get("bill_amount") or 0)
         combined_balance += float(totals.get("balance_amount") or 0)
 
-    # Inline payment recording (if amount_received > 0)
-    # If amount_received == 0, no payment record is created. Batches remain on credit / pending balance.
-    amount_to_allocate = float(body.amount_received or 0.0)
-    if amount_to_allocate > 0:
-        for b in batches:
-            if amount_to_allocate <= 0:
-                break
-            bid = b["id"]
-            b_curr = await db.batches.find_one({"id": bid}, {"_id": 0, "balance_amount": 1})
-            b_bal = float((b_curr or {}).get("balance_amount") or 0)
-            if b_bal <= 0:
-                continue
-            pay_for_batch = min(amount_to_allocate, b_bal)
-            pay = {
-                "id": str(uuid.uuid4()),
-                "batch_id": bid,
-                "amount": pay_for_batch,
-                "mode": body.payment_mode or "Cash",
-                "remarks": "Collected at bulk delivery",
-                "customer_id": customer_id,
-                "branch_id": branch_id,
-                "created_at": now_utc().isoformat(),
-                "created_by": user["id"],
-            }
-            await db.payments.insert_one(dict(pay))
-            upd_b = await db.batches.find_one({"id": bid}, {"_id": 0})
-            if upd_b:
-                new_totals = await recompute_batch_totals(upd_b)
-                await db.batches.update_one({"id": bid}, {"$set": new_totals})
-            amount_to_allocate = round(amount_to_allocate - pay_for_batch, 2)
-
-        combined_balance = max(0.0, round(combined_bill - float(body.amount_received or 0.0), 2))
-
-    # WhatsApp Delivery Statement
+    # WhatsApp Delivery Statement batch label
     combined_batch_str = ", ".join(delivered_batch_nos)
     if len(delivered_batch_nos) > 2:
         combined_batch_str = f"{delivered_batch_nos[0]}..{delivered_batch_nos[-1]} ({len(delivered_batch_nos)} Lots)"
+
+    # Inline payment recording (if amount_received > 0) — stored as ONE single consolidated receipt
+    # If amount_received == 0, no payment record is created. Batches remain on credit / pending balance.
+    amount_received_val = round(float(body.amount_received or 0.0), 2)
+    if amount_received_val > 0:
+        pay = {
+            "id": str(uuid.uuid4()),
+            "batch_id": None,
+            "amount": amount_received_val,
+            "mode": body.payment_mode or "Cash",
+            "remarks": f"Collected at delivery ({combined_batch_str})" if combined_batch_str else "Collected at bulk delivery",
+            "customer_id": customer_id,
+            "branch_id": branch_id,
+            "created_at": now_utc().isoformat(),
+            "created_by": user["id"],
+        }
+        await db.payments.insert_one(dict(pay))
+        combined_balance = max(0.0, round(combined_bill - amount_received_val, 2))
+
+    # Recompute exact FIFO balances across all customer batches
+    bal_info = await recompute_customer_balances(str(customer_id), persist=True)
 
     delivered_to_str = body.received_by.strip()
     if body.received_by_phone and body.received_by_phone.strip():
@@ -3557,11 +3674,7 @@ async def bulk_deliver_batches(body: BulkDeliveryIn, user: dict = Depends(get_cu
         br = await db.branches.find_one({"id": branch_id}, {"_id": 0})
         branch_name = br.get("name", "Main Plant") if br else "Main Plant"
 
-        cust_batches = await db.batches.find(
-            {"customer_id": customer_id},
-            {"_id": 0, "balance_amount": 1}
-        ).to_list(1000)
-        overall_pending = sum(float(cb.get("balance_amount") or 0) for cb in cust_batches)
+        overall_pending = bal_info.get("overall_pending", 0.0)
 
         phone = (cust.get("mobile") or cust.get("phone")) if cust else None
         if cust and phone and cust.get("whatsapp_enabled", True) is not False:
@@ -3717,6 +3830,8 @@ async def update_batch_fields(
     upd["updated_by"] = user["id"]
 
     await db.batches.update_one({"id": bid}, {"$set": upd})
+    if b.get("customer_id"):
+        await recompute_customer_balances(str(b["customer_id"]), persist=True)
     fast_cache.clear()
     await audit("update_batch", "batch", bid, user, b, upd)
 
@@ -3890,6 +4005,8 @@ async def delete_batch(
             )
 
     await db.batches.delete_one({"id": bid})
+    if b.get("customer_id"):
+        await recompute_customer_balances(str(b["customer_id"]), persist=True)
     await audit("delete", "batch", bid, user, b, None)
 
     # Option A: Mark row as DELETED in Google Sheets Arrivals tab
@@ -3967,7 +4084,7 @@ async def list_payments(
     for r in rows:
         d = dict(r)
         if not d.get("batch_id"):
-            d["batch_no"] = "Advance"
+            d["batch_no"] = "Account Payment"
         docs.append(d)
         
     return docs
@@ -3993,8 +4110,10 @@ async def add_payment(body: PaymentIn, user: dict = Depends(get_current_user)):
             "updated_at": now_utc().isoformat(), "updated_by": user["id"],
         }
         await db.payments.insert_one(dict(p))
-        totals = await recompute_batch_totals(b)
-        await db.batches.update_one({"id": body.batch_id}, {"$set": totals})
+        bal_info = await recompute_customer_balances(str(b.get("customer_id")), persist=True) if b.get("customer_id") else None
+        if not bal_info:
+            totals = await recompute_batch_totals(b)
+            await db.batches.update_one({"id": body.batch_id}, {"$set": totals})
         await audit("create", "payment", p["id"], user, None, {"amount": p["amount"], "mode": p["mode"]})
 
         # Auto-dispatch WhatsApp payment receipt
@@ -4005,8 +4124,7 @@ async def add_payment(body: PaymentIn, user: dict = Depends(get_current_user)):
             branch_name = br.get("name", "Main Plant") if br else "Main Plant"
             phone = (cust.get("mobile") or cust.get("phone")) if cust else None
             if cust and phone and cust.get("whatsapp_enabled", True) is not False:
-                cust_batches = await db.batches.find({"customer_id": cid}, {"_id": 0, "balance_amount": 1}).to_list(1000)
-                new_bal = sum(float(cb.get("balance_amount") or 0) for cb in cust_batches)
+                new_bal = bal_info["overall_pending"] if bal_info else 0.0
                 asyncio.create_task(
                     send_payment_receipt(
                         to_phone=phone,
@@ -4025,7 +4143,7 @@ async def add_payment(body: PaymentIn, user: dict = Depends(get_current_user)):
 
         return clean(p)
     else:
-        # Customer Account payment (automatically applies FIFO to unpaid batches & keeps excess as advance)
+        # Customer Account payment — store as ONE single consolidated receipt & sync FIFO batch balances
         if not body.customer_id or not body.branch_id:
             raise HTTPException(status_code=400, detail="customer_id and branch_id are required")
         cust = await db.customers.find_one({"id": body.customer_id})
@@ -4034,55 +4152,25 @@ async def add_payment(body: PaymentIn, user: dict = Depends(get_current_user)):
         branch = await db.branches.find_one({"id": body.branch_id})
         if not branch:
             raise HTTPException(status_code=404, detail="Branch not found")
-            
-        unpaid_batches_sql = """
-            SELECT * FROM public.batches 
-            WHERE customer_id = %s::uuid AND balance_amount > 0
-            ORDER BY COALESCE(arrival_date, created_at) ASC, created_at ASC
-        """
-        unpaid_rows = await db.query(unpaid_batches_sql, [body.customer_id], "public.batches")
-        
-        remaining_to_allocate = float(body.amount)
-        first_p = None
-        
-        for ub in unpaid_rows:
-            if remaining_to_allocate <= 0:
-                break
-            batch_bal = float(ub.get("balance_amount") or 0)
-            if batch_bal <= 0:
-                continue
-            alloc = min(remaining_to_allocate, batch_bal)
-            p = {
-                "id": str(uuid.uuid4()), "batch_id": str(ub["id"]), "amount": alloc,
-                "mode": body.mode, "remarks": body.remarks or "",
-                "customer_id": body.customer_id,
-                "branch_id": str(ub.get("branch_id") or body.branch_id),
-                "created_at": created_time, "created_by": user["id"],
-                "updated_at": now_utc().isoformat(), "updated_by": user["id"],
-            }
-            await db.payments.insert_one(dict(p))
-            totals = await recompute_batch_totals(ub)
-            await db.batches.update_one({"id": str(ub["id"])}, {"$set": totals})
-            if not first_p:
-                first_p = p
-            remaining_to_allocate = round(remaining_to_allocate - alloc, 2)
-            
-        # If any remaining amount (greater than total balance) or customer had no unpaid batches:
-        if remaining_to_allocate > 0 or not unpaid_rows:
-            p = {
-                "id": str(uuid.uuid4()), "batch_id": None, "amount": remaining_to_allocate if unpaid_rows else body.amount,
-                "mode": body.mode, "remarks": body.remarks or ("Advance payment" if unpaid_rows else ""),
-                "customer_id": body.customer_id,
-                "branch_id": body.branch_id,
-                "created_at": created_time, "created_by": user["id"],
-                "updated_at": now_utc().isoformat(), "updated_by": user["id"],
-            }
-            await db.payments.insert_one(dict(p))
-            if not first_p:
-                first_p = p
-                
-        await audit("create", "payment", (first_p or {}).get("id", ""), user, None, {
-            "amount": body.amount, "mode": body.mode, "customer_id": body.customer_id
+
+        p = {
+            "id": str(uuid.uuid4()),
+            "batch_id": None,
+            "amount": round(float(body.amount), 2),
+            "mode": body.mode,
+            "remarks": body.remarks or "",
+            "customer_id": body.customer_id,
+            "branch_id": body.branch_id,
+            "created_at": created_time,
+            "created_by": user["id"],
+            "updated_at": now_utc().isoformat(),
+            "updated_by": user["id"],
+        }
+        await db.payments.insert_one(dict(p))
+        bal_info = await recompute_customer_balances(str(body.customer_id), persist=True)
+
+        await audit("create", "payment", p["id"], user, None, {
+            "amount": p["amount"], "mode": body.mode, "customer_id": body.customer_id
         })
 
         # Auto-dispatch WhatsApp payment receipt
@@ -4092,9 +4180,8 @@ async def add_payment(body: PaymentIn, user: dict = Depends(get_current_user)):
             branch_name = branch.get("name", "Main Plant") if branch else "Main Plant"
             phone = (cust.get("mobile") or cust.get("phone")) if cust else None
             if cust and phone and cust.get("whatsapp_enabled", True) is not False:
-                cust_batches = await db.batches.find({"customer_id": cid}, {"_id": 0, "balance_amount": 1}).to_list(1000)
-                new_bal = sum(float(cb.get("balance_amount") or 0) for cb in cust_batches)
-                receipt_ref = (first_p or {}).get("id", "")[:8].upper() or "PAY-E3"
+                new_bal = bal_info.get("overall_pending", 0.0)
+                receipt_ref = p["id"][:8].upper() or "PAY-E3"
                 asyncio.create_task(
                     send_payment_receipt(
                         to_phone=phone,
@@ -4113,9 +4200,9 @@ async def add_payment(body: PaymentIn, user: dict = Depends(get_current_user)):
 
         # Auto-sync payment to Google Sheets in background
         try:
-            p_sync = dict(first_p) if first_p else {}
-            p_sync["amount"] = body.amount
-            p_sync["receipt_no"] = (first_p or {}).get("id", "")[:8].upper()
+            p_sync = dict(p)
+            p_sync["amount"] = p["amount"]
+            p_sync["receipt_no"] = p["id"][:8].upper()
             asyncio.create_task(
                 sync_payment_to_sheets(
                     payment=p_sync,
@@ -4127,7 +4214,7 @@ async def add_payment(body: PaymentIn, user: dict = Depends(get_current_user)):
         except Exception as ex:
             logger.warning(f"Failed to queue Google Sheets payment sync: {ex}")
 
-        return clean(first_p)
+        return clean(p)
 
 
 @api.put("/payments/{pid}")
@@ -4175,7 +4262,9 @@ async def update_payment(pid: str, body: PaymentUpdate, user: dict = Depends(get
     upd_sql = f"UPDATE public.payments SET {', '.join(set_clauses)} WHERE id = %s::uuid"
     await db.execute(upd_sql, params)
 
-    if old_p.get("batch_id"):
+    if old_p.get("customer_id"):
+        await recompute_customer_balances(str(old_p["customer_id"]), persist=True)
+    elif old_p.get("batch_id"):
         batch = await db.batches.find_one({"id": str(old_p["batch_id"])}, {"_id": 0})
         if batch:
             totals = await recompute_batch_totals(batch)
@@ -4203,7 +4292,9 @@ async def delete_payment(pid: str, user: dict = Depends(get_current_user)):
     
     await db.execute("DELETE FROM public.payments WHERE id = %s::uuid", [pid])
     
-    if old_p.get("batch_id"):
+    if old_p.get("customer_id"):
+        await recompute_customer_balances(str(old_p["customer_id"]), persist=True)
+    elif old_p.get("batch_id"):
         batch = await db.batches.find_one({"id": str(old_p["batch_id"])}, {"_id": 0})
         if batch:
             totals = await recompute_batch_totals(batch)

@@ -1119,197 +1119,198 @@ export default function PaymentsScreen() {
     }
   };
 
-  // Render Payment Card
+  const fmtRs = (n: number | string) => {
+    const num = Number(n) || 0;
+    const isWhole = Math.abs(num - Math.round(num)) < 0.005;
+    return num.toLocaleString("en-IN", {
+      minimumFractionDigits: isWhole ? 0 : 2,
+      maximumFractionDigits: 2,
+    });
+  };
+
+  // Render Payment Row (Clean Notebook Style for Customer Khata)
   const renderPaymentCard = (item: any) => (
-    <View key={item.id} style={styles.item}>
-      <View style={[styles.icon, { backgroundColor: `${MODE_COLORS[item.mode] || colors.primary}20` }]}>
-        <MaterialCommunityIcons name="cash" size={20} color={MODE_COLORS[item.mode] || colors.primary} />
-      </View>
-      <View style={{ flex: 1 }}>
-        <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-            <Text style={styles.amount}>₹{Number(item.amount).toFixed(2)}</Text>
-            <View style={[styles.modeChip, { backgroundColor: `${MODE_COLORS[item.mode] || colors.primary}20` }]}>
-              <Text style={[styles.modeText, { color: MODE_COLORS[item.mode] || colors.primary }]}>{item.mode}</Text>
-            </View>
-          </View>
-          {item.branch_name ? (
-            <View style={styles.branchBadge}>
-              <Text style={styles.branchBadgeText}>{item.branch_name}</Text>
-            </View>
-          ) : null}
-        </View>
-
-        <Text style={styles.meta}>
-          {item.customer_name || "-"} {item.customer_code ? `(${item.customer_code})` : ""} · {item.batch_no}
-        </Text>
-        {item.remarks ? (
-          <Text style={styles.remarksText} numberOfLines={1}>
-            📝 {item.remarks}
+    <View key={item.id} style={[styles.nbRow, { borderLeftColor: MODE_COLORS[item.mode] || "#2E7D32" }]}>
+      <View style={{ flex: 1, paddingRight: 10 }}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+          <Text style={styles.nbTitle} numberOfLines={1}>
+            {new Date(item.created_at).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" })}
           </Text>
-        ) : null}
-        <Text style={styles.date}>
-          {new Date(item.created_at).toLocaleString("en-IN", {
-            day: "numeric",
-            month: "short",
-            hour: "2-digit",
-            minute: "2-digit",
-          })}
+          <Text style={styles.nbModeTag}>{item.mode}</Text>
+        </View>
+        <Text style={styles.nbSub} numberOfLines={1}>
+          {item.batch_no || "Account Payment"}
+          {item.remarks ? ` · ${item.remarks}` : ""}
         </Text>
       </View>
 
-      {isAdminOrManager && (
-        <TouchableOpacity
-          onPress={() => openEdit(item)}
-          style={styles.editActionBtn}
-          activeOpacity={0.7}
-        >
-          <MaterialCommunityIcons name="pencil-outline" size={18} color={colors.primary} />
-        </TouchableOpacity>
-      )}
+      <View style={styles.nbRight}>
+        <Text style={[styles.nbAmt, { color: "#15803D" }]}>+₹{fmtRs(item.amount)}</Text>
+        {isAdminOrManager && (
+          <TouchableOpacity
+            onPress={() => openEdit(item)}
+            style={styles.nbActionIcon}
+            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+            activeOpacity={0.6}
+          >
+            <MaterialCommunityIcons name="pencil-outline" size={16} color={colors.textMuted} />
+          </TouchableOpacity>
+        )}
+      </View>
     </View>
   );
 
   return (
     <SafeAreaView style={styles.safe} edges={["top"]}>
-      {/* Header */}
-      <View style={styles.header}>
-        <View style={{ flex: 1 }}>
-          <Text style={styles.title}>Cash Book</Text>
-          <Text style={styles.subTitle}>
-            {selectedBranchId ? (branches.find(b => b.id === selectedBranchId)?.name || "Branch") : "All Branches"} • Cash Flow & Ledgers
-          </Text>
+      {/* Fixed Top Controls: Header, Inflow/Outflow, Tabs, Date Filters & Search */}
+      <View style={styles.stickyFilterBar}>
+        {/* Header */}
+        <View style={styles.header}>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.title}>Cash Book</Text>
+            <Text style={styles.subTitle}>
+              {selectedBranchId ? (branches.find(b => b.id === selectedBranchId)?.name || "Branch") : "All Branches"} • Cash Flow & Ledgers
+            </Text>
+          </View>
+
+          <TouchableOpacity
+            style={styles.shareHeaderBtn}
+            onPress={() => setShareModalOpen(true)}
+            activeOpacity={0.8}
+          >
+            <MaterialCommunityIcons name="share-variant-outline" size={16} color={colors.primary} />
+            <Text style={styles.shareHeaderBtnText}>Share / Export</Text>
+          </TouchableOpacity>
         </View>
 
-        <TouchableOpacity
-          style={styles.shareHeaderBtn}
-          onPress={() => setShareModalOpen(true)}
-          activeOpacity={0.8}
-        >
-          <MaterialCommunityIcons name="share-variant-outline" size={17} color={colors.primary} />
-          <Text style={styles.shareHeaderBtnText}>Share / Export</Text>
-        </TouchableOpacity>
-      </View>
-
-      {/* High-Visibility Large Action Buttons */}
-      <View style={styles.mainActionRow}>
-        <TouchableOpacity
-          style={styles.bigActionBtnIn}
-          onPress={() => router.push("/payment-form")}
-          activeOpacity={0.85}
-        >
-          <View style={styles.bigActionIconWrapIn}>
-            <MaterialCommunityIcons name="arrow-down-bold" size={20} color="#fff" />
-          </View>
-          <View style={{ flex: 1 }}>
-            <Text style={styles.bigActionBtnText}>+ INFLOW</Text>
-            <Text style={styles.bigActionBtnSub}>Receipt / Collection</Text>
-          </View>
-        </TouchableOpacity>
-
-        <TouchableOpacity
-          style={styles.bigActionBtnOut}
-          onPress={() => router.push("/expense-form")}
-          activeOpacity={0.85}
-        >
-          <View style={styles.bigActionIconWrapOut}>
-            <MaterialCommunityIcons name="arrow-up-bold" size={20} color="#fff" />
-          </View>
-          <View style={{ flex: 1 }}>
-            <Text style={styles.bigActionBtnText}>- OUTFLOW</Text>
-            <Text style={styles.bigActionBtnSub}>Expense & Voucher</Text>
-          </View>
-        </TouchableOpacity>
-      </View>
-
-      {/* 2 Primary View Tabs */}
-      <View style={styles.viewModeTabs}>
-        <TouchableOpacity
-          style={[styles.viewTab, viewMode === "cashbook" && styles.viewTabActive]}
-          onPress={() => setViewMode("cashbook")}
-          activeOpacity={0.8}
-        >
-          <MaterialCommunityIcons
-            name="book-open-page-variant"
-            size={16}
-            color={viewMode === "cashbook" ? "#fff" : colors.textMuted}
-          />
-          <Text style={[styles.viewTabText, viewMode === "cashbook" && styles.viewTabTextActive]}>
-            Cash Book (Date-wise)
-          </Text>
-        </TouchableOpacity>
-
-        <TouchableOpacity
-          style={[styles.viewTab, viewMode === "customer" && styles.viewTabActive]}
-          onPress={() => setViewMode("customer")}
-          activeOpacity={0.8}
-        >
-          <MaterialCommunityIcons
-            name="account-group"
-            size={16}
-            color={viewMode === "customer" ? "#fff" : colors.textMuted}
-          />
-          <Text style={[styles.viewTabText, viewMode === "customer" && styles.viewTabTextActive]}>
-            Customer Khata
-          </Text>
-        </TouchableOpacity>
-      </View>
-
-      {/* Date Presets Ribbon */}
-      <View style={styles.dateFilterContainer}>
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.dateScroll}>
-          {DATE_PRESETS.map(p => (
-            <TouchableOpacity
-              key={p.key}
-              onPress={() => applyPreset(p.key)}
-              style={[styles.datePill, activePreset === p.key && styles.datePillActive]}
-              activeOpacity={0.8}
-            >
-              <Text style={[styles.datePillText, activePreset === p.key && styles.datePillTextActive]}>
-                {p.label}
-              </Text>
-            </TouchableOpacity>
-          ))}
+        {/* High-Visibility Action Buttons */}
+        <View style={styles.mainActionRow}>
           <TouchableOpacity
-            onPress={() => {
-              setActivePreset("custom");
-              setDraftStart(startDate);
-              setDraftEnd(endDate);
-              setPickerOpen(true);
-            }}
-            style={[styles.datePill, activePreset === "custom" && styles.datePillActive]}
+            style={styles.bigActionBtnIn}
+            onPress={() => router.push("/payment-form")}
+            activeOpacity={0.85}
+          >
+            <View style={styles.bigActionIconWrapIn}>
+              <MaterialCommunityIcons name="arrow-down-bold" size={18} color="#fff" />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.bigActionBtnText}>+ INFLOW</Text>
+              <Text style={styles.bigActionBtnSub}>Receipt / Collection</Text>
+            </View>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={styles.bigActionBtnOut}
+            onPress={() => router.push("/expense-form")}
+            activeOpacity={0.85}
+          >
+            <View style={styles.bigActionIconWrapOut}>
+              <MaterialCommunityIcons name="arrow-up-bold" size={18} color="#fff" />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.bigActionBtnText}>- OUTFLOW</Text>
+              <Text style={styles.bigActionBtnSub}>Expense & Voucher</Text>
+            </View>
+          </TouchableOpacity>
+        </View>
+
+        {/* 2 Primary View Tabs */}
+        <View style={styles.viewModeTabs}>
+          <TouchableOpacity
+            style={[styles.viewTab, viewMode === "cashbook" && styles.viewTabActive]}
+            onPress={() => setViewMode("cashbook")}
             activeOpacity={0.8}
           >
             <MaterialCommunityIcons
-              name="calendar-range"
-              size={13}
-              color={activePreset === "custom" ? "#fff" : colors.textMuted}
-              style={{ marginRight: 3 }}
+              name="book-open-page-variant"
+              size={15}
+              color={viewMode === "cashbook" ? "#fff" : colors.textMuted}
             />
-            <Text style={[styles.datePillText, activePreset === "custom" && styles.datePillTextActive]}>
-              {startDate && endDate ? `${startDate} to ${endDate}` : "Custom"}
+            <Text style={[styles.viewTabText, viewMode === "cashbook" && styles.viewTabTextActive]}>
+              Cash Book (Date-wise)
             </Text>
           </TouchableOpacity>
-        </ScrollView>
+
+          <TouchableOpacity
+            style={[styles.viewTab, viewMode === "customer" && styles.viewTabActive]}
+            onPress={() => setViewMode("customer")}
+            activeOpacity={0.8}
+          >
+            <MaterialCommunityIcons
+              name="account-group"
+              size={15}
+              color={viewMode === "customer" ? "#fff" : colors.textMuted}
+            />
+            <Text style={[styles.viewTabText, viewMode === "customer" && styles.viewTabTextActive]}>
+              Customer Khata
+            </Text>
+          </TouchableOpacity>
+        </View>
+
+        {/* Date Presets Ribbon */}
+        <View style={styles.dateFilterContainer}>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.dateScroll}>
+            {DATE_PRESETS.map(p => (
+              <TouchableOpacity
+                key={p.key}
+                onPress={() => applyPreset(p.key)}
+                style={[styles.datePill, activePreset === p.key && styles.datePillActive]}
+                activeOpacity={0.8}
+              >
+                <Text style={[styles.datePillText, activePreset === p.key && styles.datePillTextActive]}>
+                  {p.label}
+                </Text>
+              </TouchableOpacity>
+            ))}
+            <TouchableOpacity
+              onPress={() => {
+                setActivePreset("custom");
+                setDraftStart(startDate);
+                setDraftEnd(endDate);
+                setPickerOpen(true);
+              }}
+              style={[styles.datePill, activePreset === "custom" && styles.datePillActive]}
+              activeOpacity={0.8}
+            >
+              <MaterialCommunityIcons
+                name="calendar-range"
+                size={13}
+                color={activePreset === "custom" ? "#fff" : colors.textMuted}
+                style={{ marginRight: 3 }}
+              />
+              <Text style={[styles.datePillText, activePreset === "custom" && styles.datePillTextActive]}>
+                {startDate && endDate ? `${startDate} to ${endDate}` : "Custom"}
+              </Text>
+            </TouchableOpacity>
+          </ScrollView>
+        </View>
+
+        {/* Search Bar */}
+        <View style={styles.searchWrap}>
+          <MaterialCommunityIcons name="magnify" size={18} color={colors.textMuted} />
+          <TextInput
+            testID="payments-search-input"
+            style={styles.searchInput}
+            placeholder="Search customer, batch, remarks, expense category..."
+            placeholderTextColor={colors.textLight}
+            value={searchQuery}
+            onChangeText={setSearchQuery}
+          />
+          {searchQuery ? (
+            <TouchableOpacity onPress={() => setSearchQuery("")}>
+              <MaterialCommunityIcons name="close-circle" size={18} color={colors.textLight} />
+            </TouchableOpacity>
+          ) : null}
+        </View>
       </View>
 
-      {/* Search Bar */}
-      <View style={styles.searchWrap}>
-        <MaterialCommunityIcons name="magnify" size={20} color={colors.textMuted} />
-        <TextInput
-          testID="payments-search-input"
-          style={styles.searchInput}
-          placeholder="Search customer, batch, remarks, expense category..."
-          placeholderTextColor={colors.textLight}
-          value={searchQuery}
-          onChangeText={setSearchQuery}
-        />
-        {searchQuery ? (
-          <TouchableOpacity onPress={() => setSearchQuery("")}>
-            <MaterialCommunityIcons name="close-circle" size={18} color={colors.textLight} />
-          </TouchableOpacity>
-        ) : null}
-      </View>
+      {/* Scrollable Body: Stats Card & Transaction Details */}
+      <ScrollView
+        style={{ flex: 1 }}
+        contentContainerStyle={{ paddingTop: spacing.xs, paddingBottom: 100 }}
+        showsVerticalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
+      >
 
       {/* Reconciliation / Ledger Hero Card */}
       {viewMode === "cashbook" ? (
@@ -1413,8 +1414,8 @@ export default function PaymentsScreen() {
       {loading ? (
         <ActivityIndicator style={{ marginTop: 40 }} color={colors.primary} />
       ) : (
-        <ScrollView contentContainerStyle={styles.scrollList} showsVerticalScrollIndicator={false}>
-          {/* 1. CASH BOOK (DAYBOOK DUAL FLOW) */}
+        <View style={styles.scrollList}>
+          {/* 1. CASH BOOK (CLEAN NOTEBOOK LEDGER) */}
           {viewMode === "cashbook" && (
             cashBookDays.length === 0 ? (
               <View style={styles.emptyContainer}>
@@ -1422,157 +1423,184 @@ export default function PaymentsScreen() {
                 <Text style={styles.empty}>No Cash Book transactions for this period</Text>
               </View>
             ) : (
-              cashBookDays.map(day => {
-                const isCollapsed = expandedSections[day.date] === true;
-                const netDay = day.totalIn - day.totalOut;
-                return (
-                  <View key={day.date} style={styles.groupCard}>
-                    <TouchableOpacity
-                      style={styles.groupHeader}
-                      onPress={() => toggleSection(day.date)}
-                      activeOpacity={0.7}
-                    >
-                      <View style={{ flex: 1 }}>
-                        <Text style={styles.groupTitle}>{day.displayDate}</Text>
-                        <Text style={styles.groupSub}>
-                          {day.inflows.length} Receipts (+₹{day.totalIn.toLocaleString("en-IN")}) · {day.outflows.length} Expenses (-₹{day.totalOut.toLocaleString("en-IN")})
-                        </Text>
-                      </View>
-                      <View style={{ alignItems: "flex-end" }}>
-                        <Text style={[styles.groupTotal, { color: netDay >= 0 ? "#2E7D32" : "#D32F2F" }]}>
-                          {netDay >= 0 ? `+₹${netDay.toLocaleString("en-IN")}` : `-₹${Math.abs(netDay).toLocaleString("en-IN")}`}
-                        </Text>
-                        <Text style={{ fontSize: 10, color: netDay >= 0 ? "#2E7D32" : "#D32F2F", fontWeight: "600" }}>
-                          {netDay >= 0 ? "Day Surplus" : "Day Deficit (Exp > In)"}
-                        </Text>
-                        <MaterialCommunityIcons
-                          name={isCollapsed ? "chevron-down" : "chevron-up"}
-                          size={18}
-                          color={colors.textMuted}
-                        />
-                      </View>
-                    </TouchableOpacity>
+              <View style={styles.nbSheet}>
+                {/* Minimal Ledger Column Header */}
+                <View style={styles.nbColHeader}>
+                  <Text style={styles.nbColLabel}>PARTICULARS</Text>
+                  <Text style={styles.nbColLabel}>AMOUNT (₹)</Text>
+                </View>
 
-                    {!isCollapsed && (
-                      <View style={styles.groupItemsContainer}>
-                        {/* Receipts & Company Inflows */}
-                        {day.inflows.map(item => {
-                          if (item.isCashTransfer) {
-                            return (
-                              <View key={`in-ct-${item.id}`} style={[styles.item, { borderLeftWidth: 3, borderLeftColor: "#2563EB" }]}>
-                                <View style={[styles.icon, { backgroundColor: "#DBEAFE" }]}>
-                                  <MaterialCommunityIcons name="domain" size={20} color="#1D4ED8" />
-                                </View>
-                                <View style={{ flex: 1 }}>
-                                  <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
-                                    <Text style={[styles.amount, { color: "#1D4ED8" }]}>+₹{Number(item.amount).toFixed(2)}</Text>
-                                    <View style={[styles.modeChip, { backgroundColor: "#DBEAFE" }]}>
-                                      <Text style={[styles.modeText, { color: "#1D4ED8", fontWeight: "700" }]}>🏢 Company Inflow</Text>
-                                    </View>
+                {cashBookDays.map((day, dayIdx) => {
+                  const isCollapsed = expandedSections[day.date] === true;
+                  const netDay = day.totalIn - day.totalOut;
+                  const countParts: string[] = [];
+                  if (day.inflows.length > 0) countParts.push(`${day.inflows.length} In`);
+                  if (day.outflows.length > 0) countParts.push(`${day.outflows.length} Out`);
+
+                  return (
+                    <View key={day.date} style={dayIdx > 0 ? styles.nbDayBlock : undefined}>
+                      {/* Compact Notebook Date Divider */}
+                      <TouchableOpacity
+                        style={styles.nbDateBar}
+                        onPress={() => toggleSection(day.date)}
+                        activeOpacity={0.7}
+                      >
+                        <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flex: 1 }}>
+                          <Text style={styles.nbDateText}>{day.displayDate}</Text>
+                          <Text style={styles.nbDateCount}>{countParts.join(" · ")}</Text>
+                        </View>
+                        <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                          <Text style={[styles.nbDateNet, { color: netDay >= 0 ? "#15803D" : "#DC2626" }]}>
+                            {netDay >= 0 ? `+₹${fmtRs(netDay)}` : `-₹${fmtRs(Math.abs(netDay))}`}
+                          </Text>
+                          <MaterialCommunityIcons
+                            name={isCollapsed ? "chevron-down" : "chevron-up"}
+                            size={16}
+                            color={colors.textMuted}
+                          />
+                        </View>
+                      </TouchableOpacity>
+
+                      {!isCollapsed && (
+                        <View>
+                          {/* Inflows: Customer Receipts & Company Inflows */}
+                          {day.inflows.map(item => {
+                            if (item.isCashTransfer) {
+                              const subParts = [
+                                "Company Inflow",
+                                item.payment_mode || "Cash",
+                                item.reference_no ? `Ref ${item.reference_no}` : "",
+                                item.remarks || "",
+                              ].filter(Boolean);
+                              return (
+                                <View key={`in-ct-${item.id}`} style={[styles.nbRow, { borderLeftColor: "#2563EB" }]}>
+                                  <View style={{ flex: 1, paddingRight: 10 }}>
+                                    <Text style={styles.nbTitle} numberOfLines={1}>
+                                      {item.source_destination || "Head Office / Company"}
+                                    </Text>
+                                    <Text style={styles.nbSub} numberOfLines={1}>
+                                      {subParts.join(" · ")}
+                                    </Text>
                                   </View>
-                                  <Text style={styles.customerNameBold} numberOfLines={1}>
-                                    {item.source_destination || "Head Office / Company"}
-                                  </Text>
-                                  <Text style={styles.ledgerName}>
-                                    Expense Advance ({item.payment_mode || "Cash"}) {item.reference_no ? `· Ref: ${item.reference_no}` : ""}
-                                  </Text>
-                                  {item.remarks ? <Text style={styles.remarksText}>📝 {item.remarks}</Text> : null}
+                                  <View style={styles.nbRight}>
+                                    <Text style={[styles.nbAmt, { color: "#1D4ED8" }]}>+₹{fmtRs(item.amount)}</Text>
+                                    {isAdminOrManager && (
+                                      <TouchableOpacity
+                                        onPress={() => handleDeleteTransfer(item.id, Number(item.amount))}
+                                        style={styles.nbActionIcon}
+                                        hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                                      >
+                                        <MaterialCommunityIcons name="trash-can-outline" size={15} color="#DC2626" />
+                                      </TouchableOpacity>
+                                    )}
+                                  </View>
                                 </View>
-                                {isAdminOrManager && (
-                                  <TouchableOpacity onPress={() => handleDeleteTransfer(item.id, Number(item.amount))} style={styles.editActionBtn}>
-                                    <MaterialCommunityIcons name="trash-can-outline" size={16} color="#DC2626" />
-                                  </TouchableOpacity>
-                                )}
+                              );
+                            }
+
+                            const subParts = [
+                              "Drying Income",
+                              item.mode || "Cash",
+                              item.remarks || "",
+                            ].filter(Boolean);
+                            return (
+                              <View key={`in-${item.id}`} style={[styles.nbRow, { borderLeftColor: "#2E7D32" }]}>
+                                <View style={{ flex: 1, paddingRight: 10 }}>
+                                  <Text style={styles.nbTitle} numberOfLines={1}>
+                                    {item.customer_name || "Customer"}
+                                  </Text>
+                                  <Text style={styles.nbSub} numberOfLines={1}>
+                                    {subParts.join(" · ")}
+                                  </Text>
+                                </View>
+                                <View style={styles.nbRight}>
+                                  <Text style={[styles.nbAmt, { color: "#15803D" }]}>+₹{fmtRs(item.amount)}</Text>
+                                  {isAdminOrManager && (
+                                    <TouchableOpacity
+                                      onPress={() => openEdit(item)}
+                                      style={styles.nbActionIcon}
+                                      hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                                    >
+                                      <MaterialCommunityIcons name="pencil-outline" size={15} color={colors.textMuted} />
+                                    </TouchableOpacity>
+                                  )}
+                                </View>
                               </View>
                             );
-                          }
-                          return (
-                            <View key={`in-${item.id}`} style={[styles.item, { borderLeftWidth: 3, borderLeftColor: "#4CAF50" }]}>
-                              <View style={[styles.icon, { backgroundColor: "#E8F5E9" }]}>
-                                <MaterialCommunityIcons name="arrow-down-left" size={20} color="#2E7D32" />
-                              </View>
-                              <View style={{ flex: 1 }}>
-                                <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
-                                  <Text style={[styles.amount, { color: "#2E7D32" }]}>+₹{Number(item.amount).toFixed(2)}</Text>
-                                  <View style={[styles.modeChip, { backgroundColor: `${MODE_COLORS[item.mode] || colors.primary}20` }]}>
-                                    <Text style={[styles.modeText, { color: MODE_COLORS[item.mode] || colors.primary }]}>{item.mode}</Text>
-                                  </View>
-                                </View>
-                                <Text style={styles.customerNameBold} numberOfLines={1}>
-                                  {item.customer_name || "Customer"}
-                                </Text>
-                                <Text style={styles.ledgerName}>Drying Income</Text>
-                              </View>
-                              {isAdminOrManager && (
-                                <TouchableOpacity onPress={() => openEdit(item)} style={styles.editActionBtn}>
-                                  <MaterialCommunityIcons name="pencil-outline" size={16} color={colors.primary} />
-                                </TouchableOpacity>
-                              )}
-                            </View>
-                          );
-                        })}
+                          })}
 
-                        {/* Expenses & Bank Deposits */}
-                        {day.outflows.map(item => {
-                          if (item.isCashTransfer) {
-                            return (
-                              <View key={`out-ct-${item.id}`} style={[styles.item, { borderLeftWidth: 3, borderLeftColor: "#7C3AED" }]}>
-                                <View style={[styles.icon, { backgroundColor: "#EDE9FE" }]}>
-                                  <MaterialCommunityIcons name="bank-transfer-out" size={20} color="#6D28D9" />
-                                </View>
-                                <View style={{ flex: 1 }}>
-                                  <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
-                                    <Text style={[styles.amount, { color: "#6D28D9" }]}>-₹{Number(item.amount).toFixed(2)}</Text>
-                                    <View style={[styles.modeChip, { backgroundColor: "#EDE9FE" }]}>
-                                      <Text style={[styles.modeText, { color: "#6D28D9", fontWeight: "700" }]}>🏦 Bank Deposit</Text>
-                                    </View>
+                          {/* Outflows: Operating Expenses & Bank Deposits */}
+                          {day.outflows.map(item => {
+                            if (item.isCashTransfer) {
+                              const subParts = [
+                                "Bank Deposit",
+                                item.reference_no ? `Slip ${item.reference_no}` : "",
+                                item.remarks || "",
+                              ].filter(Boolean);
+                              return (
+                                <View key={`out-ct-${item.id}`} style={[styles.nbRow, { borderLeftColor: "#7C3AED" }]}>
+                                  <View style={{ flex: 1, paddingRight: 10 }}>
+                                    <Text style={styles.nbTitle} numberOfLines={1}>
+                                      {item.source_destination || "Bank Account"}
+                                    </Text>
+                                    <Text style={styles.nbSub} numberOfLines={1}>
+                                      {subParts.join(" · ")}
+                                    </Text>
                                   </View>
-                                  <Text style={styles.customerNameBold} numberOfLines={1}>
-                                    {item.source_destination || "Bank Account"}
-                                  </Text>
-                                  <Text style={styles.ledgerName}>
-                                    Cash to Bank Remittance {item.reference_no ? `· Slip: ${item.reference_no}` : ""}
-                                  </Text>
-                                  {item.remarks ? <Text style={styles.remarksText}>📝 {item.remarks}</Text> : null}
+                                  <View style={styles.nbRight}>
+                                    <Text style={[styles.nbAmt, { color: "#6D28D9" }]}>-₹{fmtRs(item.amount)}</Text>
+                                    {isAdminOrManager && (
+                                      <TouchableOpacity
+                                        onPress={() => handleDeleteTransfer(item.id, Number(item.amount))}
+                                        style={styles.nbActionIcon}
+                                        hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                                      >
+                                        <MaterialCommunityIcons name="trash-can-outline" size={15} color="#DC2626" />
+                                      </TouchableOpacity>
+                                    )}
+                                  </View>
                                 </View>
-                                {isAdminOrManager && (
-                                  <TouchableOpacity onPress={() => handleDeleteTransfer(item.id, Number(item.amount))} style={styles.editActionBtn}>
-                                    <MaterialCommunityIcons name="trash-can-outline" size={16} color="#DC2626" />
-                                  </TouchableOpacity>
-                                )}
+                              );
+                            }
+
+                            const titleText = item.vendor
+                              ? `${item.category || "Expense"} — ${item.vendor}`
+                              : (item.category || "Factory Expense");
+                            const subParts = [
+                              item.payment_mode || "Cash",
+                              item.description || item.remarks || item.notes || "",
+                            ].filter(Boolean);
+                            return (
+                              <View key={`out-${item.id}`} style={[styles.nbRow, { borderLeftColor: "#DC2626" }]}>
+                                <View style={{ flex: 1, paddingRight: 10 }}>
+                                  <Text style={styles.nbTitle} numberOfLines={1}>
+                                    {titleText}
+                                  </Text>
+                                  <Text style={styles.nbSub} numberOfLines={1}>
+                                    {subParts.join(" · ")}
+                                  </Text>
+                                </View>
+                                <View style={styles.nbRight}>
+                                  <Text style={[styles.nbAmt, { color: "#DC2626" }]}>-₹{fmtRs(item.amount)}</Text>
+                                  {isAdminOrManager && (
+                                    <TouchableOpacity
+                                      onPress={() => openEditExpense(item)}
+                                      style={styles.nbActionIcon}
+                                      hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                                    >
+                                      <MaterialCommunityIcons name="pencil-outline" size={15} color={colors.textMuted} />
+                                    </TouchableOpacity>
+                                  )}
+                                </View>
                               </View>
                             );
-                          }
-                          return (
-                            <View key={`out-${item.id}`} style={[styles.item, { borderLeftWidth: 3, borderLeftColor: "#F44336" }]}>
-                              <View style={[styles.icon, { backgroundColor: "#FFEBEE" }]}>
-                                <MaterialCommunityIcons name="arrow-up-right" size={20} color="#D32F2F" />
-                              </View>
-                              <View style={{ flex: 1 }}>
-                                <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
-                                  <Text style={[styles.amount, { color: "#D32F2F" }]}>-₹{Number(item.amount).toFixed(2)}</Text>
-                                  <View style={[styles.modeChip, { backgroundColor: "#FFEBEE" }]}>
-                                    <Text style={[styles.modeText, { color: "#D32F2F" }]}>{item.category || "Expense"}</Text>
-                                  </View>
-                                </View>
-                                <Text style={styles.meta}>
-                                  {item.vendor ? `${item.vendor} · ` : ""}{item.description || item.remarks || item.notes || "Factory Expense"}
-                                </Text>
-                                {item.payment_mode ? <Text style={styles.remarksText}>💳 Mode: {item.payment_mode}</Text> : null}
-                              </View>
-                              {isAdminOrManager && (
-                                <TouchableOpacity onPress={() => openEditExpense(item)} style={styles.editActionBtn}>
-                                  <MaterialCommunityIcons name="pencil-outline" size={16} color={colors.primary} />
-                                </TouchableOpacity>
-                              )}
-                            </View>
-                          );
-                        })}
-                      </View>
-                    )}
-                  </View>
-                );
-              })
+                          })}
+                        </View>
+                      )}
+                    </View>
+                  );
+                })}
+              </View>
             )
           )}
 
@@ -1673,8 +1701,9 @@ export default function PaymentsScreen() {
               );
             })
           )}
-        </ScrollView>
+        </View>
       )}
+      </ScrollView>
 
       {/* Edit Payment Modal */}
       <Modal
@@ -2470,18 +2499,18 @@ const styles = StyleSheet.create({
 
   mainActionRow: {
     flexDirection: "row",
-    gap: 10,
+    gap: 8,
     paddingHorizontal: spacing.xl,
-    paddingTop: 2,
-    paddingBottom: 8,
+    paddingTop: 6,
+    paddingBottom: 6,
   },
   bigActionBtnIn: {
     flex: 1,
     flexDirection: "row",
     alignItems: "center",
     backgroundColor: "#1B5E20",
-    paddingVertical: 10,
-    paddingHorizontal: 12,
+    paddingVertical: 7,
+    paddingHorizontal: 10,
     borderRadius: radius.md,
     gap: 8,
     ...shadow.sm,
@@ -2491,24 +2520,24 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     backgroundColor: "#C62828",
-    paddingVertical: 10,
-    paddingHorizontal: 12,
+    paddingVertical: 7,
+    paddingHorizontal: 10,
     borderRadius: radius.md,
     gap: 8,
     ...shadow.sm,
   },
   bigActionIconWrapIn: {
-    width: 32,
-    height: 32,
-    borderRadius: 16,
+    width: 28,
+    height: 28,
+    borderRadius: 14,
     backgroundColor: "rgba(255,255,255,0.25)",
     alignItems: "center",
     justifyContent: "center",
   },
   bigActionIconWrapOut: {
-    width: 32,
-    height: 32,
-    borderRadius: 16,
+    width: 28,
+    height: 28,
+    borderRadius: 14,
     backgroundColor: "rgba(255,255,255,0.25)",
     alignItems: "center",
     justifyContent: "center",
@@ -2632,8 +2661,8 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "space-between",
     paddingHorizontal: spacing.xl,
-    paddingTop: spacing.sm,
-    paddingBottom: spacing.sm,
+    paddingTop: 6,
+    paddingBottom: 4,
   },
   title: { fontSize: 20, fontWeight: "800", color: colors.text },
   subTitle: { fontSize: 11, color: colors.textMuted, marginTop: 1 },
@@ -2781,9 +2810,104 @@ const styles = StyleSheet.create({
   reconcileChipVal: { color: "#fff", fontSize: 11, fontWeight: "800" },
   scrollList: {
     paddingHorizontal: spacing.xl,
-    paddingBottom: 100,
     gap: spacing.md,
     marginTop: spacing.sm,
+  },
+  // Clean Notebook Ledger Styles
+  nbSheet: {
+    backgroundColor: "#FFFFFF",
+    borderRadius: radius.lg,
+    borderWidth: 1,
+    borderColor: "#E2E8F0",
+    overflow: "hidden",
+  },
+  nbColHeader: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    backgroundColor: "#F8FAFC",
+    borderBottomWidth: 1,
+    borderBottomColor: "#E2E8F0",
+  },
+  nbColLabel: {
+    fontSize: 10,
+    fontWeight: "800",
+    color: "#64748B",
+    letterSpacing: 0.7,
+  },
+  nbDayBlock: {
+    borderTopWidth: 1,
+    borderTopColor: "#E2E8F0",
+  },
+  nbDateBar: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    backgroundColor: "#F4F7F5",
+    borderBottomWidth: 1,
+    borderBottomColor: "#E6ECE8",
+  },
+  nbDateText: {
+    fontSize: 12.5,
+    fontWeight: "800",
+    color: "#1E293B",
+  },
+  nbDateCount: {
+    fontSize: 11,
+    fontWeight: "600",
+    color: "#64748B",
+  },
+  nbDateNet: {
+    fontSize: 13,
+    fontWeight: "800",
+  },
+  nbRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingVertical: 11,
+    paddingLeft: 12,
+    paddingRight: 12,
+    backgroundColor: "#FFFFFF",
+    borderLeftWidth: 3,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: "#E8EEF0",
+  },
+  nbTitle: {
+    fontSize: 13.5,
+    fontWeight: "700",
+    color: "#0F172A",
+  },
+  nbSub: {
+    fontSize: 11.5,
+    color: "#64748B",
+    marginTop: 2,
+  },
+  nbModeTag: {
+    fontSize: 10,
+    fontWeight: "700",
+    color: "#475569",
+    backgroundColor: "#F1F5F9",
+    paddingHorizontal: 6,
+    paddingVertical: 1.5,
+    borderRadius: 4,
+  },
+  nbRight: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
+  nbAmt: {
+    fontSize: 14.5,
+    fontWeight: "800",
+    fontVariant: ["tabular-nums"],
+  },
+  nbActionIcon: {
+    padding: 4,
   },
   groupCard: {
     backgroundColor: colors.card,
@@ -2806,8 +2930,8 @@ const styles = StyleSheet.create({
   groupSub: { fontSize: 11, color: colors.textMuted, marginTop: 2 },
   groupTotal: { fontSize: 14, fontWeight: "800", color: colors.primary },
   groupItemsContainer: {
-    padding: spacing.sm,
-    gap: spacing.xs,
+    padding: 0,
+    gap: 0,
   },
   item: {
     flexDirection: "row",
@@ -2833,6 +2957,12 @@ const styles = StyleSheet.create({
   },
   emptyContainer: { alignItems: "center", marginTop: 40, gap: 8 },
   empty: { textAlign: "center", color: colors.textMuted, fontSize: 13 },
+  stickyFilterBar: {
+    backgroundColor: colors.bg,
+    paddingBottom: spacing.xs,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.border,
+  },
   searchWrap: {
     flexDirection: "row",
     alignItems: "center",
@@ -2843,14 +2973,11 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.md,
     borderWidth: 1,
     borderColor: colors.border,
-    marginBottom: spacing.xs,
   },
   searchInput: { flex: 1, paddingVertical: 8, fontSize: 13, color: colors.text },
   dateFilterContainer: {
     paddingVertical: spacing.xs,
     backgroundColor: "#ffffff",
-    borderBottomWidth: 1,
-    borderBottomColor: colors.border,
     marginBottom: spacing.xs,
   },
   dateScroll: {

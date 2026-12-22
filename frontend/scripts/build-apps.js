@@ -120,7 +120,7 @@ try {
     }
   }
 
-  execSync(`${gradlewCmd} assembleRelease`, { cwd: androidDir, stdio: 'inherit' });
+  execSync(`${gradlewCmd} assembleRelease --no-daemon`, { cwd: androidDir, stdio: 'inherit' });
 
   // 6. Copy compiled APK to target folder
   const apkSource = path.join(androidDir, 'app', 'build', 'outputs', 'apk', 'release', 'app-release.apk');

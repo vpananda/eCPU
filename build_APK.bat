@@ -13,10 +13,12 @@ echo.
 echo =====================================================================
 echo.
 
-:: 1. Force kill any hung background Java / Gradle daemons
+:: 1. Force kill any hung background Java / Gradle daemons and clear stale locks
 echo [INFO] Stopping any hung background Java processes...
 taskkill /F /IM java.exe >nul 2>&1
-ping 127.0.0.1 -n 2 >nul
+taskkill /F /IM javaw.exe >nul 2>&1
+ping 127.0.0.1 -n 3 >nul
+del /F /Q "%~dp0frontend\android\.gradle\noVersion\*.lock" >nul 2>&1
 
 :: 2. Set JDK 17
 if exist "%~dp0jdk17\jdk-17.0.20.1+1" (

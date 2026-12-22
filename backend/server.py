@@ -1094,6 +1094,9 @@ class BatchUpdate(BaseModel):
     processing_ended_at: Optional[str] = None
     delivered_at: Optional[str] = None
     raw_weight: Optional[float] = None
+    actual_dry_weight: Optional[float] = None
+    padi_weight: Optional[float] = None
+    processed_bags: Optional[int] = None
     rate_per_kg: Optional[float] = None
     bags: Optional[int] = None
     customer_id: Optional[str] = None
@@ -3758,8 +3761,17 @@ async def update_batch_fields(
     if body.raw_weight is not None and body.raw_weight > 0:
         upd["raw_weight"] = float(body.raw_weight)
         upd["estimated_dry_weight"] = float(body.raw_weight)
-        if b.get("status") == "Delivered":
-            upd["actual_dry_weight"] = float(body.raw_weight)
+
+    if body.actual_dry_weight is not None:
+        if body.actual_dry_weight <= 0:
+            raise HTTPException(status_code=400, detail="Dry weight must be > 0")
+        upd["actual_dry_weight"] = round(float(body.actual_dry_weight), 2)
+
+    if body.padi_weight is not None and body.padi_weight >= 0:
+        upd["padi_weight"] = round(float(body.padi_weight), 2)
+
+    if body.processed_bags is not None and body.processed_bags >= 0:
+        upd["processed_bags"] = int(body.processed_bags)
 
     if body.rate_per_kg is not None and body.rate_per_kg > 0:
         upd["rate_per_kg"] = float(body.rate_per_kg)
@@ -3813,12 +3825,16 @@ async def update_batch_fields(
                     if not other:
                         await db.machines.update_one({"id": curr_mid}, {"$set": {"status": "Available", "current_batch_id": None}})
 
-    # Recalculate bill and balance if weight or rate changed
-    new_weight = upd.get("raw_weight", b.get("raw_weight", 0))
+    # Recalculate weight_loss, bill and balance if weight, dry weight, or rate changed
+    new_weight = float(upd.get("raw_weight", b.get("raw_weight", 0)) or 0)
+    eff_dry = upd.get("actual_dry_weight", b.get("actual_dry_weight"))
+    if eff_dry is not None and float(eff_dry) > 0:
+        upd["weight_loss"] = round(max(0.0, new_weight - float(eff_dry)), 2)
+
     new_rate = upd.get("rate_per_kg", b.get("rate_per_kg", 10))
     loading = b.get("loading_charges", 0)
     discount = b.get("discount", 0)
-    new_bill = round((float(new_weight) * float(new_rate)) + float(loading) - float(discount), 2)
+    new_bill = round((new_weight * float(new_rate)) + float(loading) - float(discount), 2)
     upd["bill_amount"] = new_bill
     total_paid = float(b.get("total_paid", 0))
     upd["balance_amount"] = round(new_bill - total_paid, 2)
@@ -3835,6 +3851,24 @@ async def update_batch_fields(
     fast_cache.clear()
     await audit("update_batch", "batch", bid, user, b, upd)
 
+    # Sync updated drying details to Google Sheets if dry weight or padi weight changed
+    if "actual_dry_weight" in upd or "padi_weight" in upd:
+        try:
+            b_full = {**b, **upd}
+            cust_s = await db.customers.find_one({"id": b_full.get("customer_id")}, {"_id": 0})
+            br_s = await db.branches.find_one({"id": b_full.get("branch_id")}, {"_id": 0})
+            m_s = await db.machines.find_one({"id": b_full.get("machine_id")}, {"_id": 0}) if b_full.get("machine_id") else None
+            asyncio.create_task(
+                sync_drying_batch_to_sheets(
+                    batch=b_full,
+                    branch_name=br_s.get("name", "Main Plant") if br_s else "Main Plant",
+                    customer=cust_s,
+                    machine_name=m_s.get("name", "") if m_s else ""
+                )
+            )
+        except Exception as sheet_ex:
+            logger.warning(f"Failed to sync updated drying yield to Google Sheets: {sheet_ex}")
+
     wa_dispatched = False
     wa_error = None
     if body.send_whatsapp:
@@ -3847,23 +3881,39 @@ async def update_batch_fields(
                     prod_id = upd.get("product_id") or b.get("product_id")
                     prod = await db.products.find_one({"id": prod_id}, {"_id": 0})
                     br = await db.branches.find_one({"id": b.get("branch_id")}, {"_id": 0})
-                    res = await send_arrival_receipt(
-                        to_phone=phone,
-                        customer_name=cust.get("name", "Valued Customer"),
-                        product_name=prod.get("name", "Cardamom") if prod else "Cardamom",
-                        branch_name=br.get("name", "Main Plant") if br else "Main Plant",
-                        batch_no=b.get("batch_no", ""),
-                        raw_weight=float(upd.get("raw_weight", b.get("raw_weight", 0))),
-                        bags=int(upd.get("bags", b.get("bags") or 0)),
-                        arrival_time=upd.get("arrival_date") or b.get("arrival_date") or b.get("created_at"),
-                        language_code=cust.get("preferred_language") or "en"
-                    )
+                    eff_status = upd.get("status") or b.get("status")
+                    if eff_status == "Completed" and eff_dry is not None and float(eff_dry) > 0:
+                        eff_padi = float(upd.get("padi_weight") if "padi_weight" in upd else (b.get("padi_weight") or 0))
+                        res = await send_drying_completed(
+                            to_phone=phone,
+                            customer_name=cust.get("name", "Valued Customer"),
+                            product_name=prod.get("name", "Cardamom") if prod else "Cardamom",
+                            batch_no=b.get("batch_no", ""),
+                            dry_weight=float(eff_dry),
+                            branch_name=br.get("name", "Main Plant") if br else "Main Plant",
+                            language_code=cust.get("preferred_language") or "en",
+                            padi_weight=eff_padi,
+                            arrival_date=upd.get("arrival_date") or b.get("arrival_date") or b.get("created_at"),
+                            raw_weight=new_weight
+                        )
+                    else:
+                        res = await send_arrival_receipt(
+                            to_phone=phone,
+                            customer_name=cust.get("name", "Valued Customer"),
+                            product_name=prod.get("name", "Cardamom") if prod else "Cardamom",
+                            branch_name=br.get("name", "Main Plant") if br else "Main Plant",
+                            batch_no=b.get("batch_no", ""),
+                            raw_weight=new_weight,
+                            bags=int(upd.get("bags", b.get("bags") or 0)),
+                            arrival_time=upd.get("arrival_date") or b.get("arrival_date") or b.get("created_at"),
+                            language_code=cust.get("preferred_language") or "en"
+                        )
                     wa_dispatched = bool(res.get("success"))
                     if not wa_dispatched:
                         wa_error = res.get("error", "WhatsApp dispatch failed")
-                        logger.warning(f"send_arrival_receipt on edit failed: {wa_error}")
+                        logger.warning(f"WhatsApp dispatch on edit failed: {wa_error}")
                     else:
-                        logger.info(f"WhatsApp arrival receipt successfully dispatched on edit for batch {b.get('batch_no')}: msg_id={res.get('message_id')}")
+                        logger.info(f"WhatsApp update successfully dispatched on edit for batch {b.get('batch_no')}: msg_id={res.get('message_id')}")
                 else:
                     wa_error = "Customer has no mobile number registered"
             else:

@@ -1,5 +1,5 @@
 import React, { useCallback, useState } from "react";
-import { View, Text, StyleSheet, ScrollView, TouchableOpacity, ActivityIndicator, Alert, Modal, TextInput, Platform } from "react-native";
+import { View, Text, StyleSheet, ScrollView, TouchableOpacity, ActivityIndicator, Alert, Modal, TextInput, Platform, KeyboardAvoidingView } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useLocalSearchParams, useRouter, useFocusEffect } from "expo-router";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
@@ -52,6 +52,9 @@ export default function BatchDetail() {
   const [newRemarks, setNewRemarks] = useState("");
   const [newMachineId, setNewMachineId] = useState("");
   const [newStatus, setNewStatus] = useState("");
+  const [newDryWeight, setNewDryWeight] = useState("");
+  const [newPadiWeight, setNewPadiWeight] = useState("");
+  const [newProcessedBags, setNewProcessedBags] = useState("");
 
   const [compDryWeight, setCompDryWeight] = useState("");
   const [compPadiWeight, setCompPadiWeight] = useState("");
@@ -106,7 +109,11 @@ export default function BatchDetail() {
       setNewRemarks(data.remarks || "");
       setNewMachineId(data.machine_id || "");
       setNewStatus(data.status || "Received");
-      setSendWhatsApp(data.customer?.whatsapp_enabled !== false);
+      setNewDryWeight(data.actual_dry_weight != null && Number(data.actual_dry_weight) > 0 ? String(data.actual_dry_weight) : "");
+      setNewPadiWeight(data.padi_weight != null && Number(data.padi_weight) > 0 ? String(data.padi_weight) : "");
+      setNewProcessedBags(data.processed_bags != null && Number(data.processed_bags) > 0 ? String(data.processed_bags) : "");
+      const isAlreadyProcessed = data.status === "Completed" || data.status === "Delivered";
+      setSendWhatsApp(!isAlreadyProcessed && data.customer?.whatsapp_enabled !== false);
     }
     setEditOpen(true);
   };
@@ -220,22 +227,47 @@ export default function BatchDetail() {
       return;
     }
 
+    const dryTrim = newDryWeight.trim();
+    const dryNum = dryTrim ? parseFloat(dryTrim) : undefined;
+    if (dryTrim && (isNaN(dryNum!) || dryNum! <= 0)) {
+      toast.show("Please enter a valid processed dry weight (KG)", "error");
+      return;
+    }
+    const padiTrim = newPadiWeight.trim();
+    const padiNum = padiTrim ? parseFloat(padiTrim) : undefined;
+    if (padiTrim && (isNaN(padiNum!) || padiNum! < 0)) {
+      toast.show("Please enter a valid Padi weight", "error");
+      return;
+    }
+    const procBagsTrim = newProcessedBags.trim();
+    const procBagsNum = procBagsTrim ? parseInt(procBagsTrim, 10) : undefined;
+    if (procBagsTrim && (isNaN(procBagsNum!) || procBagsNum! < 0)) {
+      toast.show("Please enter a valid dry bags count", "error");
+      return;
+    }
+
     setUpdating(true);
     try {
+      const payload: Record<string, any> = {
+        arrival_date: newDate,
+        raw_weight: weightNum,
+        rate_per_kg: rateNum,
+        bags: newBags ? parseInt(newBags, 10) : 1,
+        received_from: newReceivedFrom,
+        remarks: newRemarks,
+        machine_id: newMachineId || null,
+        status: newStatus || undefined,
+        send_whatsapp: withWhatsApp,
+      };
+      if (dryNum !== undefined) payload.actual_dry_weight = dryNum;
+      if (padiNum !== undefined) payload.padi_weight = padiNum;
+      if (procBagsNum !== undefined) payload.processed_bags = procBagsNum;
+
       const res = await api<any>(`/batches/${id}`, {
         method: "PUT",
-        body: {
-          arrival_date: newDate,
-          raw_weight: weightNum,
-          rate_per_kg: rateNum,
-          bags: newBags ? parseInt(newBags, 10) : 1,
-          received_from: newReceivedFrom,
-          remarks: newRemarks,
-          machine_id: newMachineId || null,
-          status: newStatus || undefined,
-          send_whatsapp: withWhatsApp,
-        }
+        body: payload
       });
+      await storage.removeItem("cached_arrivals_dashboard");
 
       if (withWhatsApp) {
         if (res?.whatsapp_sent) {
@@ -367,18 +399,23 @@ export default function BatchDetail() {
         </View>
       </View>
 
-      {/* Edit Arrival Modal */}
+      {/* Edit Batch / Processed Yield Modal */}
       <Modal visible={editOpen} transparent animationType="fade" onRequestClose={() => setEditOpen(false)}>
-        <View style={styles.modalBg}>
+        <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : "height"} style={styles.modalBg}>
           <View style={styles.modalContent}>
             <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: spacing.md }}>
-              <Text style={styles.modalTitle}>Edit Arrival Item</Text>
+              <Text style={styles.modalTitle}>Edit Batch Details</Text>
               <TouchableOpacity onPress={() => setEditOpen(false)}>
                 <MaterialCommunityIcons name="close" size={22} color={colors.textMuted} />
               </TouchableOpacity>
             </View>
 
-            <ScrollView showsVerticalScrollIndicator={false} style={{ maxHeight: 380 }}>
+            <ScrollView
+              showsVerticalScrollIndicator={false}
+              keyboardShouldPersistTaps="handled"
+              automaticallyAdjustKeyboardInsets={Platform.OS === "ios"}
+              style={{ maxHeight: 420 }}
+            >
               <Text style={styles.modalLabel}>Arrival Date (YYYY-MM-DD)</Text>
               <TextInput
                 testID="batch-new-date-input"
@@ -438,6 +475,65 @@ export default function BatchDetail() {
                   </View>
                 </View>
               </View>
+
+              {(newStatus === "Completed" || newStatus === "Delivered" || data?.status === "Completed" || data?.status === "Delivered" || (data?.actual_dry_weight != null && Number(data.actual_dry_weight) > 0)) && (
+                <View style={styles.yieldEditSection}>
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 6, marginBottom: spacing.sm }}>
+                    <MaterialCommunityIcons name="scale-balance" size={16} color={colors.primary} />
+                    <Text style={styles.yieldEditTitle}>Processed / Dry Yield Details</Text>
+                  </View>
+                  <View style={{ flexDirection: "row", gap: spacing.sm }}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.modalLabel}>Dry Weight (KG)</Text>
+                      <TextInput
+                        testID="batch-new-dry-weight-input"
+                        style={styles.modalInput}
+                        value={newDryWeight}
+                        onChangeText={setNewDryWeight}
+                        keyboardType="decimal-pad"
+                        placeholder="e.g. 44.5"
+                        placeholderTextColor={colors.textLight}
+                      />
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.modalLabel}>Padi Weight (g/L)</Text>
+                      <TextInput
+                        testID="batch-new-padi-weight-input"
+                        style={styles.modalInput}
+                        value={newPadiWeight}
+                        onChangeText={setNewPadiWeight}
+                        keyboardType="decimal-pad"
+                        placeholder="e.g. 720"
+                        placeholderTextColor={colors.textLight}
+                      />
+                    </View>
+                  </View>
+                  <View style={{ flexDirection: "row", gap: spacing.sm, alignItems: "center" }}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.modalLabel}>Dry Bags</Text>
+                      <TextInput
+                        testID="batch-new-processed-bags-input"
+                        style={styles.modalInput}
+                        value={newProcessedBags}
+                        onChangeText={setNewProcessedBags}
+                        keyboardType="numeric"
+                        placeholder="e.g. 2"
+                        placeholderTextColor={colors.textLight}
+                      />
+                    </View>
+                    <View style={{ flex: 1.4 }}>
+                      <Text style={styles.modalLabel}>Wet : Dry Ratio</Text>
+                      <View style={[styles.modalInput, { justifyContent: "center", backgroundColor: "#ECFDF5", borderColor: "#A7F3D0" }]}>
+                        <Text style={{ fontWeight: "800", color: "#065F46", fontSize: 13 }}>
+                          {parseFloat(newWeight) > 0 && parseFloat(newDryWeight) > 0
+                            ? `${(parseFloat(newWeight) / parseFloat(newDryWeight)).toFixed(2)} : 1  (${((parseFloat(newDryWeight) / parseFloat(newWeight)) * 100).toFixed(1)}%)`
+                            : "—"}
+                        </Text>
+                      </View>
+                    </View>
+                  </View>
+                </View>
+              )}
 
               <Text style={styles.modalLabel}>Received From</Text>
               <TextInput
@@ -563,7 +659,7 @@ export default function BatchDetail() {
               </TouchableOpacity>
             </View>
           </View>
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
 
       {/* Complete Processing Modal */}
@@ -1354,5 +1450,18 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
     marginTop: 2,
+  },
+  yieldEditSection: {
+    backgroundColor: "#F4FBF6",
+    borderWidth: 1,
+    borderColor: "#BBF7D0",
+    borderRadius: radius.lg,
+    padding: spacing.md,
+    marginBottom: spacing.md,
+  },
+  yieldEditTitle: {
+    fontSize: 13,
+    fontWeight: "800",
+    color: "#166534",
   },
 });

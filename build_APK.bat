@@ -13,11 +13,10 @@ echo.
 echo =====================================================================
 echo.
 
-:: 1. Force kill any hung background Java / Gradle daemons and clear stale locks
-echo [INFO] Stopping any hung background Java processes...
-taskkill /F /IM java.exe >nul 2>&1
-taskkill /F /IM javaw.exe >nul 2>&1
-ping 127.0.0.1 -n 3 >nul
+:: 1. Stop any Gradle / Kotlin daemons (including IDE-spawned ones) to release locked files
+echo [INFO] Stopping any stuck Gradle/Kotlin daemons...
+powershell -NoProfile -Command "Get-CimInstance Win32_Process -Filter \"Name='java.exe'\" | Where-Object { $_.CommandLine -like '*GradleDaemon*' -or $_.CommandLine -like '*KotlinCompileDaemon*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }" >nul 2>&1
+ping 127.0.0.1 -n 2 >nul
 del /F /Q "%~dp0frontend\android\.gradle\noVersion\*.lock" >nul 2>&1
 
 :: 2. Set JDK 17
@@ -34,8 +33,8 @@ if exist "%~dp0android-sdk" (
     echo [INFO] Configured ANDROID_HOME to project Android SDK
 )
 
-:: 4. Memory settings for modern Gradle + Kotlin + React Native
-set "GRADLE_OPTS=-Xmx3072m -XX:MaxMetaspaceSize=1024m -XX:+UseG1GC"
+:: 4. Memory settings tuned for 16GB RAM laptops (avoids Windows disk swapping)
+set "GRADLE_OPTS=-Xmx2048m -XX:MaxMetaspaceSize=512m -XX:+UseG1GC"
 
 cd /d "%~dp0frontend"
 node scripts\build-apps.js

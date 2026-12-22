@@ -66,19 +66,23 @@ try {
   console.log('\n--- Compiling Android APK (assembleRelease) ---');
   const gradlewCmd = process.platform === 'win32' ? `"${path.join(androidDir, 'gradlew.bat')}"` : './gradlew';
   
-  // Ensure local.properties exists with the correct sdk.dir
+  // Ensure local.properties exists with the correct sdk.dir (only write if changed to avoid IDE Gradle watcher triggers)
   const localPropertiesPath = path.join(androidDir, 'local.properties');
   if (process.env.ANDROID_HOME) {
     const escapedSdkDir = process.env.ANDROID_HOME.replace(/\\/g, '/');
-    fs.writeFileSync(localPropertiesPath, `sdk.dir=${escapedSdkDir}\n`, 'utf8');
-    console.log(`[INFO] Written local.properties with sdk.dir: ${escapedSdkDir}`);
+    const desiredLocalProps = `sdk.dir=${escapedSdkDir}\n`;
+    const currentLocalProps = fs.existsSync(localPropertiesPath) ? fs.readFileSync(localPropertiesPath, 'utf8') : '';
+    if (currentLocalProps !== desiredLocalProps) {
+      fs.writeFileSync(localPropertiesPath, desiredLocalProps, 'utf8');
+      console.log(`[INFO] Written local.properties with sdk.dir: ${escapedSdkDir}`);
+    }
   }
 
   // Optimize compilation by limiting active architectures (targets arm64-v8a physical devices, reducing build time by ~75%)
   const gradlePropertiesPath = path.join(androidDir, 'gradle.properties');
   if (fs.existsSync(gradlePropertiesPath)) {
-    console.log('[INFO] Optimizing gradle.properties for faster compilation (targeting arm64-v8a only)...');
-    let content = fs.readFileSync(gradlePropertiesPath, 'utf8');
+    const originalContent = fs.readFileSync(gradlePropertiesPath, 'utf8');
+    let content = originalContent;
     content = content.replace(
       /reactNativeArchitectures=armeabi-v7a,arm64-v8a,x86,x86_64/g,
       'reactNativeArchitectures=arm64-v8a'
@@ -91,19 +95,32 @@ try {
         content = content.replace(/org\.gradle\.java\.home=.*/g, `org.gradle.java.home=${escapedJavaHome}`);
       }
     }
-    // Adjust JVM args if needed for memory constraint
+    // Adjust JVM args & enable Gradle build cache + parallel execution for much faster builds
     if (!content.includes('org.gradle.jvmargs')) {
-      content += `\norg.gradle.jvmargs=-Xmx3072m -XX:MaxMetaspaceSize=1024m -XX:+UseG1GC\n`;
+      content += `\norg.gradle.jvmargs=-Xmx2048m -XX:MaxMetaspaceSize=512m -XX:+UseG1GC\n`;
     } else {
-      content = content.replace(/org\.gradle\.jvmargs=.*/g, 'org.gradle.jvmargs=-Xmx2560m -XX:MaxMetaspaceSize=768m -XX:+UseG1GC');
-    content = content.replace(/org\.gradle\.parallel=.*/g, 'org.gradle.parallel=false');
+      content = content.replace(/org\.gradle\.jvmargs=.*/g, 'org.gradle.jvmargs=-Xmx2048m -XX:MaxMetaspaceSize=512m -XX:+UseG1GC');
+    }
+    if (!content.includes('org.gradle.parallel')) {
+      content += '\norg.gradle.parallel=true\n';
+    } else {
+      content = content.replace(/org\.gradle\.parallel=.*/g, 'org.gradle.parallel=true');
+    }
+    if (!content.includes('org.gradle.caching')) {
+      content += '\norg.gradle.caching=true\n';
+    } else {
+      content = content.replace(/org\.gradle\.caching=.*/g, 'org.gradle.caching=true');
+    }
     if (!content.includes('org.gradle.workers.max')) {
-      content += '\norg.gradle.workers.max=2\n';
+      content += '\norg.gradle.workers.max=4\n';
     } else {
-      content = content.replace(/org\.gradle\.workers\.max=.*/g, 'org.gradle.workers.max=2');
+      content = content.replace(/org\.gradle\.workers\.max=.*/g, 'org.gradle.workers.max=4');
     }
+    content = content.replace(/android\.enablePngCrunchInReleaseBuilds=true/g, 'android.enablePngCrunchInReleaseBuilds=false');
+    if (content !== originalContent) {
+      console.log('[INFO] Updated gradle.properties for faster compilation (arm64-v8a, build cache, parallel)...');
+      fs.writeFileSync(gradlePropertiesPath, content, 'utf8');
     }
-    fs.writeFileSync(gradlePropertiesPath, content, 'utf8');
   }
 
   // Ensure AndroidManifest.xml has android:usesCleartextTraffic="true"
@@ -120,7 +137,7 @@ try {
     }
   }
 
-  execSync(`${gradlewCmd} assembleRelease --no-daemon`, { cwd: androidDir, stdio: 'inherit' });
+  execSync(`${gradlewCmd} assembleRelease --build-cache --parallel`, { cwd: androidDir, stdio: 'inherit' });
 
   // 6. Copy compiled APK to target folder
   const apkSource = path.join(androidDir, 'app', 'build', 'outputs', 'apk', 'release', 'app-release.apk');

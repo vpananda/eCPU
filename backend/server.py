@@ -5049,10 +5049,12 @@ def _format_whatsapp_weekly_statement(
     batches: list,
     total_paid: float = 0.0,
     phone: str = "",
-    preferred_language: str = "en"
+    preferred_language: str = "en",
+    period_label: Optional[str] = None,
+    statement_title: str = "WEEKLY STATEMENT",
 ) -> str:
     lines = []
-    lines.append("*E3 AGRO - WEEKLY STATEMENT*")
+    lines.append(f"*E3 AGRO - {statement_title}*")
     if branch_name:
         lines.append(f"📍 Branch: {branch_name}")
     lines.append(f"👤 Customer: *{customer_name}*")
@@ -5060,6 +5062,8 @@ def _format_whatsapp_weekly_statement(
         lines.append(f"📱 Phone: {phone}")
     today_str = date.today().strftime("%d-%b-%Y")
     lines.append(f"📅 Statement Date: {today_str}")
+    if period_label:
+        lines.append(f"🗓️ Period: {period_label}")
     lines.append("")
     lines.append("```")
     lines.append("Sl|Date  |Wet  |Dry  |Ratio|Padi|Amount")
@@ -5171,7 +5175,9 @@ async def get_customer_weekly_statement(
     customer_id: str,
     branch_id: Optional[str] = None,
     only_pending: bool = False,
-    days: Optional[int] = 30,
+    days: Optional[int] = 7,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
     user: dict = Depends(get_current_user)
 ):
     c = await db.customers.find_one({"id": customer_id}, {"_id": 0})
@@ -5191,9 +5197,55 @@ async def get_customer_weekly_statement(
     if only_pending:
         where_clauses.append("b.status::text != 'Delivered'")
 
-    if days and days > 0 and not only_pending:
-        where_clauses.append("COALESCE(b.arrival_date, b.created_at) >= NOW() - make_interval(days => %s)")
+    s_date = start_date[:10] if start_date else None
+    e_date = end_date[:10] if end_date else None
+    period_label = None
+    statement_title = "WEEKLY STATEMENT"
+
+    def _fmt_iso_disp(iso_str: str) -> str:
+        try:
+            return datetime.strptime(iso_str, "%Y-%m-%d").strftime("%d-%b-%Y")
+        except Exception:
+            return iso_str
+
+    if s_date and e_date:
+        if s_date > e_date:
+            s_date, e_date = e_date, s_date
+        where_clauses.append("COALESCE(b.arrival_date::date, b.created_at::date) >= %s::date")
+        where_clauses.append("COALESCE(b.arrival_date::date, b.created_at::date) <= %s::date")
+        params.extend([s_date, e_date])
+        period_label = f"{_fmt_iso_disp(s_date)} to {_fmt_iso_disp(e_date)}"
+        try:
+            diff_days = (datetime.strptime(e_date, "%Y-%m-%d") - datetime.strptime(s_date, "%Y-%m-%d")).days
+            if diff_days > 7:
+                statement_title = "CUSTOMER STATEMENT"
+        except Exception:
+            statement_title = "CUSTOMER STATEMENT"
+    elif s_date:
+        where_clauses.append("COALESCE(b.arrival_date::date, b.created_at::date) >= %s::date")
+        params.append(s_date)
+        period_label = f"From {_fmt_iso_disp(s_date)}"
+        statement_title = "CUSTOMER STATEMENT"
+    elif e_date:
+        where_clauses.append("COALESCE(b.arrival_date::date, b.created_at::date) <= %s::date")
+        params.append(e_date)
+        period_label = f"Up to {_fmt_iso_disp(e_date)}"
+        statement_title = "CUSTOMER STATEMENT"
+    elif days and days > 0 and not only_pending:
+        where_clauses.append("COALESCE(b.arrival_date::date, b.created_at::date) >= (CURRENT_DATE - (%s - 1))")
         params.append(days)
+        end_dt = date.today()
+        start_dt = end_dt - timedelta(days=max(0, days - 1))
+        s_date = start_dt.isoformat()
+        e_date = end_dt.isoformat()
+        period_label = f"{start_dt.strftime('%d-%b-%Y')} to {end_dt.strftime('%d-%b-%Y')}"
+        if days != 7:
+            statement_title = "CUSTOMER STATEMENT"
+    elif only_pending:
+        period_label = "Pending Lots (Drying & Ready)"
+    else:
+        period_label = "All Arrivals (From Day 1)"
+        statement_title = "CUSTOMER STATEMENT"
 
     where_sql = " AND ".join(where_clauses)
     sql = f"""
@@ -5216,16 +5268,12 @@ async def get_customer_weekly_statement(
     """
     rows = await db.query(sql, params)
 
-    # Get payments for this customer
-    p_sql = "SELECT COALESCE(SUM(amount), 0)::float as total_paid FROM public.payments WHERE customer_id = %s::uuid"
-    p_res = await db.query(p_sql, [customer_id])
-    total_paid = float(p_res[0]["total_paid"]) if p_res else 0.0
-
     batches = []
     tot_wet = 0.0
     tot_proc_wet = 0.0
     tot_dry = 0.0
     tot_billed = 0.0
+    tot_paid = 0.0
     padi_sum = 0.0
     padi_count = 0
     drying_count = 0
@@ -5237,10 +5285,12 @@ async def get_customer_weekly_statement(
         dry = float(r.get("actual_dry_weight") or 0)
         padi = float(r.get("padi_weight") or 0)
         amt = float(r.get("bill_amount") or 0)
+        paid = float(r.get("total_paid") or 0)
         status = r.get("status")
 
         tot_wet += raw
         tot_billed += amt
+        tot_paid += paid
         ratio = None
         if status in ("In Queue", "Drying", "Received", "Loaded"):
             drying_count += 1
@@ -5272,6 +5322,7 @@ async def get_customer_weekly_statement(
             "status": status,
         })
 
+    total_paid = round(tot_paid, 2)
     balance_due = max(0.0, round(tot_billed - total_paid, 2))
     avg_padi = round(padi_sum / padi_count, 1) if padi_count > 0 else 0.0
     overall_ratio = round(tot_proc_wet / tot_dry, 2) if tot_dry > 0 else 0.0
@@ -5283,7 +5334,9 @@ async def get_customer_weekly_statement(
         batches=batches,
         total_paid=total_paid,
         phone=c.get("mobile", ""),
-        preferred_language=c.get("preferred_language") or "en"
+        preferred_language=c.get("preferred_language") or "en",
+        period_label=period_label,
+        statement_title=statement_title,
     )
 
     return {
@@ -5295,6 +5348,11 @@ async def get_customer_weekly_statement(
             "village": c.get("village", ""),
             "branch_id": target_branch,
             "branch_name": br_name,
+        },
+        "period": {
+            "start_date": s_date,
+            "end_date": e_date,
+            "label": period_label,
         },
         "batches": batches,
         "summary": {
@@ -5318,9 +5376,22 @@ async def get_customer_weekly_statement(
 @api.post("/customers/{customer_id}/send-weekly-statement")
 async def send_customer_weekly_statement(
     customer_id: str,
+    branch_id: Optional[str] = None,
+    only_pending: bool = False,
+    days: Optional[int] = 7,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
     user: dict = Depends(get_current_user)
 ):
-    stmt = await get_customer_weekly_statement(customer_id=customer_id, user=user)
+    stmt = await get_customer_weekly_statement(
+        customer_id=customer_id,
+        branch_id=branch_id,
+        only_pending=only_pending,
+        days=days,
+        start_date=start_date,
+        end_date=end_date,
+        user=user,
+    )
     cust = stmt.get("customer", {})
     phone = cust.get("mobile", "")
     wa_msg = stmt.get("whatsapp_message", "")
@@ -6945,9 +7016,10 @@ async def generate_branch_daily_summary(branch_id: str, target_date_str: Optiona
         FROM public.batches b
         WHERE b.branch_id = %s::uuid
           AND b.status IN ('Completed', 'Delivered')
+          AND b.actual_dry_weight IS NOT NULL
           AND (
             (b.processing_ended_at >= %s::timestamptz AND b.processing_ended_at <= %s::timestamptz)
-            OR (b.updated_at >= %s::timestamptz AND b.updated_at <= %s::timestamptz AND b.actual_dry_weight IS NOT NULL)
+            OR (b.processing_ended_at IS NULL AND b.status = 'Completed' AND b.updated_at >= %s::timestamptz AND b.updated_at <= %s::timestamptz)
           )
     """
     comp_rows = await db.query(completed_sql, [branch_id, start_utc, end_utc, start_utc, end_utc])

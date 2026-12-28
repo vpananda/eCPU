@@ -8,13 +8,52 @@ import {
   TouchableOpacity,
   ActivityIndicator,
   Platform,
+  TextInput,
+  KeyboardAvoidingView,
 } from "react-native";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import { api } from "@/src/api";
 import { useToast } from "@/src/components/Toast";
+import Calendar from "@/src/components/Calendar";
 import { colors, radius, shadow, spacing } from "@/src/theme";
 import { openWhatsApp } from "@/src/utils/notifications";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+
+type StatementFilterMode = "weekly" | "all" | "custom" | "pending";
+
+function toLocalISO(d: Date): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+function getLastNDaysRange(days: number): { start: string; end: string } {
+  const end = new Date();
+  const start = new Date();
+  start.setDate(end.getDate() - Math.max(0, days - 1));
+  return { start: toLocalISO(start), end: toLocalISO(end) };
+}
+
+function getMonthRange(offsetMonths: number): { start: string; end: string } {
+  const now = new Date();
+  const start = new Date(now.getFullYear(), now.getMonth() + offsetMonths, 1);
+  const end =
+    offsetMonths === 0
+      ? now
+      : new Date(now.getFullYear(), now.getMonth() + offsetMonths + 1, 0);
+  return { start: toLocalISO(start), end: toLocalISO(end) };
+}
+
+function fmtRangeDate(iso: string): string {
+  if (!iso || iso.length < 10) return iso || "-";
+  const [y, m, d] = iso.slice(0, 10).split("-").map(Number);
+  if (!y || !m || !d) return iso;
+  const dt = new Date(y, m - 1, d);
+  return dt.toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "2-digit" });
+}
+
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 interface BatchItem {
   sl_no: number;
@@ -70,13 +109,33 @@ export default function CustomerWeeklyStatementModal({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [sendingServer, setSendingServer] = useState(false);
-  const [filterMode, setFilterMode] = useState<"pending" | "all">("pending");
+  const [filterMode, setFilterMode] = useState<StatementFilterMode>("weekly");
+  const [startDate, setStartDate] = useState<string>(() => getLastNDaysRange(7).start);
+  const [endDate, setEndDate] = useState<string>(() => getLastNDaysRange(7).end);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [draftStart, setDraftStart] = useState<string>(() => getLastNDaysRange(7).start);
+  const [draftEnd, setDraftEnd] = useState<string>(() => getLastNDaysRange(7).end);
   const [data, setData] = useState<{
     customer: any;
+    period?: { start_date?: string | null; end_date?: string | null; label?: string | null };
     batches: BatchItem[];
     summary: StatementSummary;
     whatsapp_message: string;
   } | null>(null);
+
+  // Reset to Weekly (7 Days) default whenever modal closes so next open starts fresh without double-fetching
+  useEffect(() => {
+    if (!visible) {
+      const wk = getLastNDaysRange(7);
+      setFilterMode("weekly");
+      setStartDate(wk.start);
+      setEndDate(wk.end);
+      setDraftStart(wk.start);
+      setDraftEnd(wk.end);
+      setData(null);
+      setPickerOpen(false);
+    }
+  }, [visible]);
 
   const loadStatement = useCallback(async () => {
     if (!customerId) return;
@@ -85,8 +144,16 @@ export default function CustomerWeeklyStatementModal({
       setError(null);
       const qs = new URLSearchParams();
       if (branchId) qs.set("branch_id", branchId);
-      qs.set("only_pending", filterMode === "pending" ? "true" : "false");
-      qs.set("days", "30");
+      if (filterMode === "pending") {
+        qs.set("only_pending", "true");
+      } else if (filterMode === "all") {
+        qs.set("only_pending", "false");
+        qs.set("days", "0");
+      } else {
+        qs.set("only_pending", "false");
+        if (startDate) qs.set("start_date", startDate);
+        if (endDate) qs.set("end_date", endDate);
+      }
 
       const res = await api<any>(`/customers/${customerId}/weekly-statement?${qs.toString()}`);
       setData(res);
@@ -96,15 +163,48 @@ export default function CustomerWeeklyStatementModal({
     } finally {
       setLoading(false);
     }
-  }, [customerId, branchId, filterMode, toast]);
+  }, [customerId, branchId, filterMode, startDate, endDate, toast]);
 
   useEffect(() => {
     if (visible && customerId) {
       loadStatement();
-    } else {
-      setData(null);
     }
   }, [visible, customerId, loadStatement]);
+
+  const handleSelectWeekly = () => {
+    const wk = getLastNDaysRange(7);
+    setFilterMode("weekly");
+    setStartDate(wk.start);
+    setEndDate(wk.end);
+  };
+
+  const handleOpenCustomPicker = () => {
+    setDraftStart(startDate || getLastNDaysRange(7).start);
+    setDraftEnd(endDate || getLastNDaysRange(7).end);
+    setPickerOpen(true);
+  };
+
+  const handleApplyCustomRange = () => {
+    const s = draftStart.trim();
+    const e = (draftEnd.trim() || s);
+    if (!ISO_DATE_RE.test(s) || !ISO_DATE_RE.test(e)) {
+      return toast.show("Please pick or enter valid dates (YYYY-MM-DD)", "error");
+    }
+    const [finalStart, finalEnd] = s <= e ? [s, e] : [e, s];
+    setStartDate(finalStart);
+    setEndDate(finalEnd);
+    setFilterMode("custom");
+    setPickerOpen(false);
+  };
+
+  const applyQuickPreset = (start: string, end: string, mode: StatementFilterMode = "custom") => {
+    setDraftStart(start);
+    setDraftEnd(end);
+    setStartDate(start);
+    setEndDate(end);
+    setFilterMode(mode);
+    setPickerOpen(false);
+  };
 
   const handleSendWhatsApp = async () => {
     if (!data?.whatsapp_message) return;
@@ -158,7 +258,12 @@ export default function CustomerWeeklyStatementModal({
   const bName = data?.customer?.branch_name || branchName || "Factory";
 
   return (
-    <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
+    <Modal
+      visible={visible}
+      animationType="slide"
+      transparent
+      onRequestClose={() => (pickerOpen ? setPickerOpen(false) : onClose())}
+    >
       <View style={styles.overlay}>
         <View style={styles.sheet}>
           {/* Header */}
@@ -167,7 +272,7 @@ export default function CustomerWeeklyStatementModal({
               <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
                 <MaterialCommunityIcons name="table-large" size={20} color={colors.primary} />
                 <Text style={styles.headerTitle} numberOfLines={1}>
-                  Weekly Customer Statement
+                  {filterMode === "weekly" ? "Weekly Customer Statement" : "Customer Statement"}
                 </Text>
               </View>
               <Text style={styles.headerSub}>
@@ -195,22 +300,73 @@ export default function CustomerWeeklyStatementModal({
           {/* Scope Filter Tabs */}
           <View style={styles.filterBar}>
             <TouchableOpacity
-              style={[styles.filterChip, filterMode === "pending" && styles.filterChipActive]}
-              onPress={() => setFilterMode("pending")}
+              style={[styles.filterChip, filterMode === "weekly" && styles.filterChipActive]}
+              onPress={handleSelectWeekly}
+              activeOpacity={0.8}
             >
-              <Text style={[styles.filterChipText, filterMode === "pending" && styles.filterChipTextActive]}>
-                Only Pending Lots (Drying & Ready)
+              <Text style={[styles.filterChipText, filterMode === "weekly" && styles.filterChipTextActive]} numberOfLines={1}>
+                Weekly (7D)
               </Text>
             </TouchableOpacity>
             <TouchableOpacity
               style={[styles.filterChip, filterMode === "all" && styles.filterChipActive]}
               onPress={() => setFilterMode("all")}
+              activeOpacity={0.8}
             >
-              <Text style={[styles.filterChipText, filterMode === "all" && styles.filterChipTextActive]}>
-                All Recent Batches (30 Days)
+              <Text style={[styles.filterChipText, filterMode === "all" && styles.filterChipTextActive]} numberOfLines={1}>
+                All Arrivals
+              </Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={[styles.filterChip, filterMode === "custom" && styles.filterChipActive]}
+              onPress={handleOpenCustomPicker}
+              activeOpacity={0.8}
+            >
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 3 }}>
+                <MaterialCommunityIcons
+                  name="calendar-range"
+                  size={12}
+                  color={filterMode === "custom" ? "#fff" : colors.textMuted}
+                />
+                <Text style={[styles.filterChipText, filterMode === "custom" && styles.filterChipTextActive]} numberOfLines={1}>
+                  Custom
+                </Text>
+              </View>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={[styles.filterChip, filterMode === "pending" && styles.filterChipActive]}
+              onPress={() => setFilterMode("pending")}
+              activeOpacity={0.8}
+            >
+              <Text style={[styles.filterChipText, filterMode === "pending" && styles.filterChipTextActive]} numberOfLines={1}>
+                Pending
               </Text>
             </TouchableOpacity>
           </View>
+
+          {/* Active Date Range Bar */}
+          {filterMode !== "pending" && (
+            <TouchableOpacity
+              style={styles.dateStrip}
+              onPress={handleOpenCustomPicker}
+              activeOpacity={0.75}
+            >
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flex: 1 }}>
+                <MaterialCommunityIcons name="calendar-month-outline" size={16} color={colors.primary} />
+                <Text style={styles.dateStripText} numberOfLines={1}>
+                  {filterMode === "all"
+                    ? "All Arrivals (From Day 1)"
+                    : `${fmtRangeDate(startDate)}  →  ${fmtRangeDate(endDate)}`}
+                </Text>
+              </View>
+              <View style={styles.changeDateBtn}>
+                <MaterialCommunityIcons name="pencil-outline" size={12} color={colors.primaryDark} />
+                <Text style={styles.changeDateBtnText}>
+                  {filterMode === "all" ? "Custom Range" : "Change"}
+                </Text>
+              </View>
+            </TouchableOpacity>
+          )}
 
           {loading ? (
             <View style={styles.loadingWrap}>
@@ -324,6 +480,7 @@ export default function CustomerWeeklyStatementModal({
                       </Text>
                       <Text style={styles.summarySub}>
                         {summary.ready_count} Ready · {summary.drying_count} Drying
+                        {summary.delivered_count > 0 ? ` · ${summary.delivered_count} Deliv` : ""}
                       </Text>
                     </View>
                   </View>
@@ -431,6 +588,153 @@ export default function CustomerWeeklyStatementModal({
           </View>
         </View>
       </View>
+
+      {/* Custom Date Range Picker Overlay (non-nested inside Modal for Android/iOS reliability) */}
+      {pickerOpen && (
+        <KeyboardAvoidingView
+          behavior={Platform.OS === "ios" ? "padding" : "height"}
+          style={styles.dateModalOverlay}
+        >
+          <View style={styles.dateModalSheet}>
+            <View style={styles.pickerHandle} />
+            <View style={styles.dateModalHeader}>
+              <Text style={styles.dateModalTitle}>Select Arrival Date Range</Text>
+              <TouchableOpacity onPress={() => setPickerOpen(false)} style={styles.closeBtn}>
+                <MaterialCommunityIcons name="close" size={18} color={colors.textMuted} />
+              </TouchableOpacity>
+            </View>
+
+            <ScrollView
+              showsVerticalScrollIndicator={false}
+              keyboardShouldPersistTaps="handled"
+              contentContainerStyle={{ paddingBottom: 12 }}
+            >
+              {/* Quick Presets */}
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={styles.presetRow}
+              >
+                <TouchableOpacity
+                  style={styles.presetChip}
+                  onPress={() => {
+                    setFilterMode("all");
+                    setPickerOpen(false);
+                  }}
+                >
+                  <Text style={styles.presetChipText}>All Arrivals (Day 1)</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.presetChip}
+                  onPress={() => {
+                    const r = getLastNDaysRange(7);
+                    applyQuickPreset(r.start, r.end, "weekly");
+                  }}
+                >
+                  <Text style={styles.presetChipText}>Last 7 Days</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.presetChip}
+                  onPress={() => {
+                    const r = getLastNDaysRange(14);
+                    applyQuickPreset(r.start, r.end, "custom");
+                  }}
+                >
+                  <Text style={styles.presetChipText}>Last 14 Days</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.presetChip}
+                  onPress={() => {
+                    const r = getLastNDaysRange(30);
+                    applyQuickPreset(r.start, r.end, "custom");
+                  }}
+                >
+                  <Text style={styles.presetChipText}>Last 30 Days</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.presetChip}
+                  onPress={() => {
+                    const r = getMonthRange(0);
+                    applyQuickPreset(r.start, r.end, "custom");
+                  }}
+                >
+                  <Text style={styles.presetChipText}>This Month</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.presetChip}
+                  onPress={() => {
+                    const r = getMonthRange(-1);
+                    applyQuickPreset(r.start, r.end, "custom");
+                  }}
+                >
+                  <Text style={styles.presetChipText}>Last Month</Text>
+                </TouchableOpacity>
+              </ScrollView>
+
+              <Calendar
+                startDate={draftStart}
+                endDate={draftEnd}
+                onSelectRange={(s, e) => {
+                  setDraftStart(s);
+                  setDraftEnd(e);
+                }}
+              />
+
+              <View style={styles.dateInputRow}>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.dateInputLabel}>From Date</Text>
+                  <TextInput
+                    style={styles.dateInput}
+                    value={draftStart}
+                    onChangeText={setDraftStart}
+                    placeholder="YYYY-MM-DD"
+                    placeholderTextColor={colors.textLight}
+                  />
+                </View>
+                <MaterialCommunityIcons
+                  name="arrow-right"
+                  size={18}
+                  color={colors.textMuted}
+                  style={{ marginTop: 20 }}
+                />
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.dateInputLabel}>To Date</Text>
+                  <TextInput
+                    style={styles.dateInput}
+                    value={draftEnd}
+                    onChangeText={setDraftEnd}
+                    placeholder="YYYY-MM-DD"
+                    placeholderTextColor={colors.textLight}
+                  />
+                </View>
+              </View>
+            </ScrollView>
+
+            <View
+              style={[
+                styles.dateModalActions,
+                { paddingBottom: Math.max(Platform.OS === "android" ? 20 : 8, insets.bottom || 0) },
+              ]}
+            >
+              <TouchableOpacity
+                style={styles.dateCancelBtn}
+                onPress={() => setPickerOpen(false)}
+                activeOpacity={0.8}
+              >
+                <Text style={styles.dateCancelBtnText}>Cancel</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.dateApplyBtn}
+                onPress={handleApplyCustomRange}
+                activeOpacity={0.85}
+              >
+                <MaterialCommunityIcons name="check" size={16} color="#fff" />
+                <Text style={styles.dateApplyBtnText}>Apply Date Range</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </KeyboardAvoidingView>
+      )}
     </Modal>
   );
 }
@@ -486,22 +790,182 @@ const styles = StyleSheet.create({
 
   filterBar: {
     flexDirection: "row",
-    paddingHorizontal: spacing.lg,
+    paddingHorizontal: spacing.md,
     paddingVertical: spacing.sm,
-    gap: spacing.sm,
+    gap: 6,
     backgroundColor: "#F9FAFB",
   },
   filterChip: {
     flex: 1,
     paddingVertical: 7,
-    paddingHorizontal: 10,
+    paddingHorizontal: 6,
     borderRadius: radius.md,
     backgroundColor: "#E5E7EB",
     alignItems: "center",
+    justifyContent: "center",
   },
   filterChipActive: { backgroundColor: colors.primary },
-  filterChipText: { fontSize: 11, fontWeight: "700", color: colors.textMuted },
+  filterChipText: { fontSize: 10.5, fontWeight: "700", color: colors.textMuted },
   filterChipTextActive: { color: "#fff" },
+
+  dateStrip: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingHorizontal: spacing.lg,
+    paddingVertical: 8,
+    backgroundColor: "#F0FDF4",
+    borderBottomWidth: 1,
+    borderBottomColor: "#DCFCE7",
+    gap: 8,
+  },
+  dateStripText: {
+    fontSize: 12,
+    fontWeight: "700",
+    color: colors.primaryDark,
+  },
+  allArrivalsPill: {
+    backgroundColor: "#DCFCE7",
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 6,
+  },
+  allArrivalsPillText: {
+    fontSize: 10,
+    fontWeight: "700",
+    color: "#166534",
+  },
+  changeDateBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 3,
+    backgroundColor: "#fff",
+    borderWidth: 1,
+    borderColor: "#BBF7D0",
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: radius.sm,
+  },
+  changeDateBtnText: {
+    fontSize: 11,
+    fontWeight: "700",
+    color: colors.primaryDark,
+  },
+
+  dateModalOverlay: {
+    position: "absolute",
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    backgroundColor: "rgba(0, 0, 0, 0.55)",
+    justifyContent: "flex-end",
+    zIndex: 50,
+  },
+  dateModalSheet: {
+    backgroundColor: "#fff",
+    borderTopLeftRadius: radius.xl,
+    borderTopRightRadius: radius.xl,
+    maxHeight: "88%",
+    paddingHorizontal: spacing.lg,
+    paddingTop: spacing.sm,
+    ...shadow.card,
+  },
+  pickerHandle: {
+    width: 40,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: "#D1D5DB",
+    alignSelf: "center",
+    marginBottom: spacing.sm,
+  },
+  dateModalHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    marginBottom: spacing.sm,
+  },
+  dateModalTitle: {
+    fontSize: 15,
+    fontWeight: "800",
+    color: colors.text,
+  },
+  presetRow: {
+    flexDirection: "row",
+    gap: 8,
+    paddingVertical: 4,
+  },
+  presetChip: {
+    backgroundColor: colors.primary50,
+    borderWidth: 1,
+    borderColor: "#BBF7D0",
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: radius.md,
+  },
+  presetChipText: {
+    fontSize: 11.5,
+    fontWeight: "700",
+    color: colors.primaryDark,
+  },
+  dateInputRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    marginTop: spacing.md,
+  },
+  dateInputLabel: {
+    fontSize: 11,
+    fontWeight: "700",
+    color: colors.textMuted,
+    marginBottom: 4,
+  },
+  dateInput: {
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: radius.md,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    fontSize: 13,
+    fontWeight: "600",
+    color: colors.text,
+    backgroundColor: "#F9FAFB",
+  },
+  dateModalActions: {
+    flexDirection: "row",
+    gap: spacing.sm,
+    paddingTop: spacing.md,
+    borderTopWidth: 1,
+    borderTopColor: colors.border,
+  },
+  dateCancelBtn: {
+    flex: 1,
+    alignItems: "center",
+    justifyContent: "center",
+    paddingVertical: 12,
+    borderRadius: radius.lg,
+    backgroundColor: "#F3F4F6",
+  },
+  dateCancelBtnText: {
+    fontSize: 13,
+    fontWeight: "700",
+    color: colors.textMuted,
+  },
+  dateApplyBtn: {
+    flex: 2,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+    paddingVertical: 12,
+    borderRadius: radius.lg,
+    backgroundColor: colors.primary,
+  },
+  dateApplyBtnText: {
+    fontSize: 13,
+    fontWeight: "800",
+    color: "#fff",
+  },
 
   loadingWrap: { flex: 1, alignItems: "center", justifyContent: "center", paddingVertical: 60 },
   loadingText: { fontSize: 13, color: colors.textMuted, marginTop: 10, fontWeight: "600" },

@@ -1064,6 +1064,7 @@ class ArrivalIn(BaseModel):
     branch_id: Optional[str] = None
     received_from: Optional[str] = ""  # Who physically brought the produce
     allow_duplicate: Optional[Any] = False
+    client_request_id: Optional[str] = None
 
 
 class BatchIn(BaseModel):
@@ -1086,6 +1087,11 @@ class BatchIn(BaseModel):
     arrival_date: Optional[str] = None
     received_from: Optional[str] = ""
     allow_duplicate: Optional[Any] = False
+    client_request_id: Optional[str] = None
+
+
+class BatchDeleteIn(BaseModel):
+    reason: str = ""
 
 
 class BatchUpdate(BaseModel):
@@ -1290,6 +1296,15 @@ async def seed():
         ALTER TABLE public.batches ADD COLUMN IF NOT EXISTS parent_batch_id UUID REFERENCES public.batches(id) ON DELETE SET NULL;
         ALTER TABLE public.batches ADD COLUMN IF NOT EXISTS processing_started_at TIMESTAMPTZ;
         ALTER TABLE public.batches ADD COLUMN IF NOT EXISTS processing_ended_at TIMESTAMPTZ;
+        ALTER TABLE public.batches ADD COLUMN IF NOT EXISTS is_deleted BOOLEAN DEFAULT FALSE;
+        ALTER TABLE public.batches ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
+        ALTER TABLE public.batches ADD COLUMN IF NOT EXISTS deleted_by UUID;
+        ALTER TABLE public.batches ADD COLUMN IF NOT EXISTS deleted_by_name TEXT DEFAULT '';
+        ALTER TABLE public.batches ADD COLUMN IF NOT EXISTS delete_reason TEXT DEFAULT '';
+        ALTER TABLE public.batches ADD COLUMN IF NOT EXISTS client_request_id TEXT;
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_batches_client_request_id
+            ON public.batches (client_request_id)
+            WHERE client_request_id IS NOT NULL;
     """)
     # Add user_name column to public.audit_logs for clear user activity display
     await db.execute("""
@@ -1727,7 +1742,7 @@ async def delete_product(pid: str, user: dict = Depends(require_roles("Admin")))
     if not p:
         raise HTTPException(status_code=404, detail="Product not found")
         
-    batches_count = await db.batches.count_documents({"product_id": pid})
+    batches_count = await db.batches.count_documents({"product_id": pid, "is_deleted": {"$ne": True}})
     if batches_count > 0:
         raise HTTPException(status_code=400, detail="Cannot delete spice product currently used in batches")
         
@@ -1800,7 +1815,7 @@ async def list_machines(user: dict = Depends(get_current_user), branch_id: Optio
     branch_map = {b["id"]: b["name"] for b in branches}
     for m in machines:
         m["branch_name"] = branch_map.get(m.get("branch_id"), "")
-        drying_batches = await db.batches.find({"machine_id": m["id"], "status": "Drying"}, {"_id": 0}).to_list(100)
+        drying_batches = await db.batches.find({"machine_id": m["id"], "status": "Drying", "is_deleted": {"$ne": True}}, {"_id": 0}).to_list(100)
         m["running_batches"] = []
         for db_batch in drying_batches:
             cust = await db.customers.find_one({"id": db_batch["customer_id"]}, {"_id": 0})
@@ -1854,7 +1869,7 @@ async def get_machine(mid: str, user: dict = Depends(get_current_user)):
                 c.name as customer_name, c.mobile as customer_mobile
             FROM public.batches b
             LEFT JOIN public.customers c ON b.customer_id = c.id
-            WHERE b.machine_id = %s
+            WHERE b.machine_id = %s AND COALESCE(b.is_deleted, FALSE) = FALSE
             ORDER BY COALESCE(b.arrival_date, b.created_at) DESC, b.created_at DESC
         """, [mid])
 
@@ -2132,7 +2147,7 @@ async def stop_machine(mid: str, body: MachineStopIn, user: dict = Depends(get_c
             raise HTTPException(status_code=400, detail="Total dry bags cannot be negative")
 
     # Find active batches drying in this machine
-    drying_batches = await db.batches.find({"machine_id": mid, "status": "Drying"}, {"_id": 0}).to_list(100)
+    drying_batches = await db.batches.find({"machine_id": mid, "status": "Drying", "is_deleted": {"$ne": True}}, {"_id": 0}).to_list(100)
     if not drying_batches:
         raise HTTPException(status_code=400, detail="No active drying batches found in this machine")
 
@@ -2290,7 +2305,7 @@ async def list_customers(
                 COALESCE(SUM(bill_amount), 0)::float as total_amount, 
                 COALESCE(SUM(total_paid), 0)::float as amount_received
             FROM public.batches
-            WHERE branch_id::text = %s
+            WHERE branch_id::text = %s AND COALESCE(is_deleted, FALSE) = FALSE
             GROUP BY customer_id
         """, [target_branch])
     else:
@@ -2301,6 +2316,7 @@ async def list_customers(
                 COALESCE(SUM(bill_amount), 0)::float as total_amount, 
                 COALESCE(SUM(total_paid), 0)::float as amount_received
             FROM public.batches
+            WHERE COALESCE(is_deleted, FALSE) = FALSE
             GROUP BY customer_id
         """)
 
@@ -2388,7 +2404,7 @@ async def get_customer(cid: str, user: dict = Depends(get_current_user)):
         LEFT JOIN public.products p ON b.product_id = p.id
         LEFT JOIN public.machines m ON b.machine_id = m.id
         LEFT JOIN public.branches br ON b.branch_id = br.id
-        WHERE b.customer_id = %s::uuid
+        WHERE b.customer_id = %s::uuid AND COALESCE(b.is_deleted, FALSE) = FALSE
         ORDER BY COALESCE(b.arrival_date, b.created_at) DESC, b.created_at DESC
         LIMIT 1000
     """
@@ -2612,7 +2628,7 @@ async def recompute_customer_balances(
         SELECT id::text as id, raw_weight, rate_per_kg, loading_charges, discount,
                bill_amount, total_paid, balance_amount, arrival_date, created_at
         FROM public.batches
-        WHERE customer_id = %s::uuid
+        WHERE customer_id = %s::uuid AND COALESCE(is_deleted, FALSE) = FALSE
         ORDER BY COALESCE(arrival_date, created_at) ASC, created_at ASC, id ASC
         """,
         [cid]
@@ -2777,7 +2793,7 @@ async def list_batches(user: dict = Depends(get_current_user),
                        end: Optional[str] = None,
                        has_balance: Optional[bool] = None):
     # Scoping
-    where_clauses = ["1=1"]
+    where_clauses = ["COALESCE(b.is_deleted, FALSE) = FALSE"]
     params = []
     
     if branch_id:
@@ -2880,6 +2896,81 @@ async def list_batches(user: dict = Depends(get_current_user),
     return docs
 
 
+@api.get("/batches/deleted")
+async def list_deleted_batches(
+    branch_id: Optional[str] = None,
+    q: Optional[str] = None,
+    user: dict = Depends(require_roles("Admin", "Manager")),
+):
+    """List soft-deleted arrivals/batches (Trash) for Admin and Branch Manager."""
+    where_clauses = ["b.is_deleted IS TRUE"]
+    params: list = []
+
+    if branch_id:
+        if user.get("role") != "Admin" and user.get("branch_id") and user.get("branch_id") != branch_id:
+            raise HTTPException(status_code=403, detail="Forbidden")
+        where_clauses.append("b.branch_id = %s::uuid")
+        params.append(branch_id)
+    else:
+        if user.get("role") != "Admin" and user.get("branch_id"):
+            where_clauses.append("b.branch_id = %s::uuid")
+            params.append(user.get("branch_id"))
+
+    if q and q.strip():
+        q_like = f"%{q.strip()}%"
+        where_clauses.append(
+            "(b.batch_no ILIKE %s OR b.receipt_no ILIKE %s OR c.name ILIKE %s OR c.mobile ILIKE %s OR b.delete_reason ILIKE %s OR b.deleted_by_name ILIKE %s)"
+        )
+        params.extend([q_like, q_like, q_like, q_like, q_like, q_like])
+
+    sql = f"""
+        SELECT
+            b.id::text as id,
+            b.batch_no,
+            b.receipt_no,
+            b.customer_id::text as customer_id,
+            b.product_id::text as product_id,
+            b.machine_id::text as machine_id,
+            b.branch_id::text as branch_id,
+            COALESCE(b.raw_weight, 0)::float as raw_weight,
+            COALESCE(b.actual_dry_weight, 0)::float as actual_dry_weight,
+            COALESCE(b.bags, 0)::int as bags,
+            COALESCE(b.rate_per_kg, 0)::float as rate_per_kg,
+            COALESCE(b.bill_amount, 0)::float as bill_amount,
+            b.status::text as status,
+            b.arrival_date,
+            b.created_at,
+            b.deleted_at,
+            b.deleted_by::text as deleted_by,
+            COALESCE(b.deleted_by_name, '') as deleted_by_name,
+            COALESCE(b.delete_reason, '') as delete_reason,
+            COALESCE(b.remarks, '') as remarks,
+            c.name as customer_name,
+            c.mobile as customer_mobile,
+            c.code as customer_code,
+            p.name as product_name,
+            m.name as machine_name,
+            br.name as branch_name
+        FROM public.batches b
+        LEFT JOIN public.customers c ON b.customer_id = c.id
+        LEFT JOIN public.products p ON b.product_id = p.id
+        LEFT JOIN public.machines m ON b.machine_id = m.id
+        LEFT JOIN public.branches br ON b.branch_id = br.id
+        WHERE {" AND ".join(where_clauses)}
+        ORDER BY b.deleted_at DESC NULLS LAST, b.updated_at DESC
+        LIMIT 300
+    """
+    rows = await db.query(sql, params)
+    out = []
+    for r in (rows or []):
+        d = dict(r)
+        for dt_f in ("arrival_date", "created_at", "deleted_at"):
+            if d.get(dt_f) is not None and hasattr(d[dt_f], "isoformat"):
+                d[dt_f] = d[dt_f].isoformat()
+        out.append(d)
+    return out
+
+
 @api.get("/batches/{bid}")
 async def get_batch(bid: str, user: dict = Depends(get_current_user)):
     b = await db.batches.find_one({"id": bid}, {"_id": 0})
@@ -2909,6 +3000,7 @@ async def get_batch(bid: str, user: dict = Depends(get_current_user)):
         FROM public.batches b2
         LEFT JOIN public.machines m ON b2.machine_id = m.id
         WHERE (b2.parent_batch_id = %s OR b2.id = %s OR (b2.customer_id = %s AND b2.batch_no LIKE %s))
+          AND COALESCE(b2.is_deleted, FALSE) = FALSE
         ORDER BY b2.batch_no ASC
     """
     sibling_rows = await db.query(sibling_sql, [parent_id, parent_id, b["customer_id"], f"{base_bno}%"])
@@ -2955,7 +3047,14 @@ async def create_batch(body: BatchIn, user: dict = Depends(get_current_user)):
     if not can_write_to_branch(user, b["branch_id"]):
         raise HTTPException(status_code=403, detail="Cannot create in this branch")
 
-    # Duplicate entry prevention
+    # Idempotency guard: if the same client_request_id already succeeded, return it cleanly
+    req_id = (body.client_request_id or "").strip() or None
+    if req_id:
+        existing_req = await db.batches.find_one({"client_request_id": req_id}, {"_id": 0})
+        if existing_req:
+            return clean(await clean_batch(existing_req))
+
+    # Duplicate entry prevention (ignoring soft-deleted entries)
     is_allow_dup = (body.allow_duplicate is True) or (isinstance(body.allow_duplicate, str) and body.allow_duplicate.lower() in ("true", "1"))
     if not is_allow_dup:
         check_date = (b.get("arrival_date") or now_utc().isoformat())[:10]
@@ -2970,6 +3069,7 @@ async def create_batch(body: BatchIn, user: dict = Depends(get_current_user)):
               AND b.product_id = %s
               AND b.raw_weight = %s
               AND b.arrival_date::date = %s::date
+              AND COALESCE(b.is_deleted, FALSE) = FALSE
             LIMIT 1
         """
         dup_rows = await db.query(dup_sql, [b["branch_id"], body.customer_id, body.product_id, body.raw_weight, check_date])
@@ -3000,6 +3100,8 @@ async def create_batch(body: BatchIn, user: dict = Depends(get_current_user)):
         "created_by": user["id"],
         "updated_at": now_utc().isoformat(),
         "updated_by": user["id"],
+        "is_deleted": False,
+        "client_request_id": req_id,
     })
     await db.batches.insert_one(dict(b))
 
@@ -3058,6 +3160,42 @@ async def create_batch(body: BatchIn, user: dict = Depends(get_current_user)):
     return clean(await clean_batch(b))
 
 
+@api.get("/arrivals/today-by-customer")
+async def get_customer_arrivals_on_date(
+    customer_id: str,
+    branch_id: Optional[str] = None,
+    arrival_date: Optional[str] = None,
+    user: dict = Depends(get_current_user),
+):
+    """Return active (non-deleted) arrivals already recorded for a customer on a given date (inline duplicate warning)."""
+    bid = await resolve_branch_id(user, branch_id)
+    check_date = (arrival_date or now_utc().isoformat())[:10]
+    sql = """
+        SELECT b.id::text as id, b.batch_no, b.receipt_no,
+               COALESCE(b.raw_weight, 0)::float as raw_weight,
+               COALESCE(b.bags, 0)::int as bags,
+               b.status::text as status,
+               b.created_at,
+               p.name as product_name
+        FROM public.batches b
+        LEFT JOIN public.products p ON b.product_id = p.id
+        WHERE b.branch_id = %s::uuid
+          AND b.customer_id = %s::uuid
+          AND COALESCE(b.arrival_date::date, b.created_at::date) = %s::date
+          AND COALESCE(b.is_deleted, FALSE) = FALSE
+        ORDER BY b.created_at DESC
+        LIMIT 20
+    """
+    rows = await db.query(sql, [bid, customer_id, check_date])
+    items = []
+    for r in (rows or []):
+        d = dict(r)
+        if d.get("created_at") and hasattr(d["created_at"], "isoformat"):
+            d["created_at"] = d["created_at"].isoformat()
+        items.append(d)
+    return {"date": check_date, "count": len(items), "arrivals": items}
+
+
 @api.get("/arrivals/check-duplicate")
 async def check_arrival_duplicate(
     customer_id: str,
@@ -3067,7 +3205,7 @@ async def check_arrival_duplicate(
     arrival_date: Optional[str] = None,
     user: dict = Depends(get_current_user),
 ):
-    """Check if an arrival with same branch, customer, product, weight, and arrival date already exists."""
+    """Check if an active arrival with same branch, customer, product, weight, and arrival date already exists."""
     bid = await resolve_branch_id(user, branch_id)
     check_date = (arrival_date or now_utc().isoformat())[:10]
     dup_sql = """
@@ -3082,6 +3220,7 @@ async def check_arrival_duplicate(
           AND b.product_id = %s
           AND b.raw_weight = %s
           AND b.arrival_date::date = %s::date
+          AND COALESCE(b.is_deleted, FALSE) = FALSE
         LIMIT 1
     """
     rows = await db.query(dup_sql, [bid, customer_id, product_id, raw_weight, check_date])
@@ -3119,7 +3258,14 @@ async def create_arrival(body: ArrivalIn, user: dict = Depends(get_current_user)
     created_at = now_utc().isoformat()
     arrival_date = body.arrival_date or created_at
 
-    # Duplicate entry prevention
+    # Idempotency guard: if the same client_request_id already succeeded, return existing batch without duplicating
+    req_id = (body.client_request_id or "").strip() or None
+    if req_id:
+        existing_req = await db.batches.find_one({"client_request_id": req_id}, {"_id": 0})
+        if existing_req:
+            return clean(await clean_batch(existing_req))
+
+    # Duplicate entry prevention (ignoring soft-deleted entries)
     is_allow_dup = (body.allow_duplicate is True) or (isinstance(body.allow_duplicate, str) and body.allow_duplicate.lower() in ("true", "1"))
     if not is_allow_dup:
         check_date = arrival_date[:10]
@@ -3134,6 +3280,7 @@ async def create_arrival(body: ArrivalIn, user: dict = Depends(get_current_user)
               AND b.product_id = %s
               AND b.raw_weight = %s
               AND b.arrival_date::date = %s::date
+              AND COALESCE(b.is_deleted, FALSE) = FALSE
             LIMIT 1
         """
         dup_rows = await db.query(dup_sql, [branch_id, body.customer_id, body.product_id, body.raw_weight, check_date])
@@ -3189,6 +3336,8 @@ async def create_arrival(body: ArrivalIn, user: dict = Depends(get_current_user)
         "created_by": user["id"],
         "updated_at": created_at,
         "updated_by": user["id"],
+        "is_deleted": False,
+        "client_request_id": req_id,
     }
     await db.batches.insert_one(dict(b))
     await audit("create_arrival", "batch", bid, user, None, {"batch_no": b["batch_no"], "raw_weight": body.raw_weight})
@@ -3273,7 +3422,7 @@ async def update_batch_status(bid: str, body: BatchStatusUpdate,
         if machine_id:
             # Check if any OTHER active batches are still drying in this machine before marking machine Available
             other_active = await db.query(
-                "SELECT id FROM public.batches WHERE machine_id::text = %s AND status = 'Drying' AND id::text != %s LIMIT 1",
+                "SELECT id FROM public.batches WHERE machine_id::text = %s AND status = 'Drying' AND id::text != %s AND COALESCE(is_deleted, FALSE) = FALSE LIMIT 1",
                 [str(machine_id), str(bid)]
             )
             if not other_active:
@@ -3435,7 +3584,7 @@ async def deliver_batch(bid: str, body: DeliveryIn,
         sibling_sql = """
             SELECT id::text, batch_no, raw_weight, actual_dry_weight, processed_bags, status, machine_id::text, bill_amount, total_paid, balance_amount, rate_per_kg
             FROM public.batches
-            WHERE (parent_batch_id = %s OR id = %s OR (customer_id = %s AND batch_no LIKE %s)) AND id != %s
+            WHERE (parent_batch_id = %s OR id = %s OR (customer_id = %s AND batch_no LIKE %s)) AND id != %s AND COALESCE(is_deleted, FALSE) = FALSE
             ORDER BY batch_no ASC
         """
         siblings = await db.query(sibling_sql, [parent_id, parent_id, b["customer_id"], f"{base_bno}%", bid])
@@ -3496,7 +3645,7 @@ async def deliver_batch(bid: str, body: DeliveryIn,
             delivered_to = cust.get("name", "Customer") if cust else "Customer"
         
         # Calculate customer overall pending
-        cust_batches = await db.batches.find({"customer_id": b.get("customer_id")}, {"_id": 0, "balance_amount": 1}).to_list(1000)
+        cust_batches = await db.batches.find({"customer_id": b.get("customer_id"), "is_deleted": {"$ne": True}}, {"_id": 0, "balance_amount": 1}).to_list(1000)
         overall_pending = sum(float(cb.get("balance_amount") or 0) for cb in cust_batches)
 
         phone = (cust.get("mobile") or cust.get("phone")) if cust else None
@@ -3801,7 +3950,7 @@ async def update_batch_fields(
                 upd["status"] = "Drying"
         elif old_mid:
             other = await db.query(
-                "SELECT id FROM public.batches WHERE machine_id::text = %s AND status = 'Drying' AND id::text != %s LIMIT 1",
+                "SELECT id FROM public.batches WHERE machine_id::text = %s AND status = 'Drying' AND id::text != %s AND COALESCE(is_deleted, FALSE) = FALSE LIMIT 1",
                 [str(old_mid), str(bid)]
             )
             if not other:
@@ -3819,7 +3968,7 @@ async def update_batch_fields(
                 curr_mid = b.get("machine_id")
                 if curr_mid:
                     other = await db.query(
-                        "SELECT id FROM public.batches WHERE machine_id::text = %s AND status = 'Drying' AND id::text != %s LIMIT 1",
+                        "SELECT id FROM public.batches WHERE machine_id::text = %s AND status = 'Drying' AND id::text != %s AND COALESCE(is_deleted, FALSE) = FALSE LIMIT 1",
                         [str(curr_mid), str(bid)]
                     )
                     if not other:
@@ -4011,7 +4160,7 @@ async def adjust_split_batches(
                 await db.machines.update_one({"id": new_mid}, {"$set": {"status": "Running", "current_batch_id": item.batch_id}})
             elif old_mid:
                 other = await db.query(
-                    "SELECT id FROM public.batches WHERE machine_id::text = %s AND status = 'Drying' AND id::text != %s LIMIT 1",
+                    "SELECT id FROM public.batches WHERE machine_id::text = %s AND status = 'Drying' AND id::text != %s AND COALESCE(is_deleted, FALSE) = FALSE LIMIT 1",
                     [str(old_mid), str(item.batch_id)]
                 )
                 if not other:
@@ -4036,40 +4185,150 @@ async def adjust_split_batches(
 @api.delete("/batches/{bid}")
 async def delete_batch(
     bid: str,
-    user: dict = Depends(require_roles("Admin"))
+    reason: Optional[str] = None,
+    body: Optional[BatchDeleteIn] = None,
+    user: dict = Depends(require_roles("Admin", "Manager", "Store Incharge"))
 ):
+    """Soft-delete an arrival/batch with a mandatory reason (moves to Trash).
+    Admin, Manager, and Store Incharge can delete non-delivered batches in their branch.
+    Only Admin can delete a Delivered batch."""
     b = await db.batches.find_one({"id": bid}, {"_id": 0})
     if not b:
         raise HTTPException(status_code=404, detail="Batch not found")
-    
+    if b.get("is_deleted") is True:
+        raise HTTPException(status_code=400, detail="Batch is already in Deleted Entries (Trash)")
+
     if not can_write_to_branch(user, b.get("branch_id")):
         raise HTTPException(status_code=403, detail="Forbidden")
-        
+
+    # Delivered batches can only be deleted by Admin
+    if b.get("status") == "Delivered" and user.get("role") != "Admin":
+        raise HTTPException(status_code=403, detail="Only Admin can delete a Delivered entry")
+
+    reason_text = ((body.reason if body else None) or reason or "").strip()
+    if len(reason_text) < 3:
+        raise HTTPException(status_code=400, detail="Please enter a reason (at least 3 characters) for deleting this entry")
+
+    # Release machine only if no other active drying batch remains in it
     machine_id = b.get("machine_id")
     if machine_id:
+        other_drying = await db.query(
+            "SELECT id::text as id FROM public.batches WHERE machine_id::text = %s AND status = 'Drying' AND id::text != %s AND COALESCE(is_deleted, FALSE) = FALSE LIMIT 1",
+            [str(machine_id), bid]
+        )
         m = await db.machines.find_one({"id": machine_id})
-        if m and m.get("current_batch_id") == bid:
-            await db.machines.update_one(
-                {"id": machine_id},
-                {"$set": {"status": "Available", "current_batch_id": None}}
-            )
+        if m:
+            if not other_drying:
+                await db.machines.update_one(
+                    {"id": machine_id},
+                    {"$set": {"status": "Available", "current_batch_id": None}}
+                )
+            elif str(m.get("current_batch_id") or "") == str(bid):
+                await db.machines.update_one(
+                    {"id": machine_id},
+                    {"$set": {"current_batch_id": other_drying[0]["id"]}}
+                )
 
-    await db.batches.delete_one({"id": bid})
+    now_iso = now_utc().isoformat()
+    deleter_name = user.get("name") or user.get("mobile") or user.get("role") or "Staff"
+    await db.batches.update_one(
+        {"id": bid},
+        {"$set": {
+            "is_deleted": True,
+            "deleted_at": now_iso,
+            "deleted_by": user["id"],
+            "deleted_by_name": deleter_name,
+            "delete_reason": reason_text,
+            "updated_at": now_iso,
+            "updated_by": user["id"],
+        }}
+    )
+
     if b.get("customer_id"):
         await recompute_customer_balances(str(b["customer_id"]), persist=True)
-    await audit("delete", "batch", bid, user, b, None)
+    fast_cache.clear()
+    await audit("soft_delete", "batch", bid, user, {"batch_no": b.get("batch_no"), "status": b.get("status")}, {"reason": reason_text, "deleted_by_name": deleter_name})
 
-    # Option A: Mark row as DELETED in Google Sheets Arrivals tab
+    # Mark row as DELETED in Google Sheets Arrivals tab
     batch_no = b.get("batch_no")
     if batch_no:
         try:
             from google_sheets_service import mark_arrival_deleted_in_sheets
-            u_name = user.get("name") or user.get("mobile") or "Admin"
-            asyncio.create_task(mark_arrival_deleted_in_sheets(batch_no, user_name=u_name))
+            asyncio.create_task(mark_arrival_deleted_in_sheets(batch_no, user_name=f"{deleter_name} ({reason_text})"))
         except Exception as sheet_err:
             logger.error(f"Failed to schedule Google Sheets delete update: {sheet_err}")
 
-    return {"ok": True}
+    return {"ok": True, "soft_deleted": True, "reason": reason_text}
+
+
+@api.post("/batches/{bid}/restore")
+async def restore_deleted_batch(
+    bid: str,
+    user: dict = Depends(require_roles("Admin", "Manager"))
+):
+    """Retrieve a soft-deleted arrival/batch back from Trash (Admin & Manager only)."""
+    b = await db.batches.find_one({"id": bid}, {"_id": 0})
+    if not b:
+        raise HTTPException(status_code=404, detail="Batch not found")
+    if b.get("is_deleted") is not True:
+        raise HTTPException(status_code=400, detail="Batch is not deleted")
+    if not can_write_to_branch(user, b.get("branch_id")):
+        raise HTTPException(status_code=403, detail="Forbidden")
+
+    now_iso = now_utc().isoformat()
+    await db.batches.update_one(
+        {"id": bid},
+        {"$set": {
+            "is_deleted": False,
+            "deleted_at": None,
+            "deleted_by": None,
+            "deleted_by_name": "",
+            "delete_reason": "",
+            "updated_at": now_iso,
+            "updated_by": user["id"],
+        }}
+    )
+
+    # If the restored batch was actively Drying in a machine that is now Available, mark machine Running
+    machine_id = b.get("machine_id")
+    if machine_id and b.get("status") == "Drying":
+        m = await db.machines.find_one({"id": machine_id})
+        if m and m.get("status") == "Available":
+            await db.machines.update_one(
+                {"id": machine_id},
+                {"$set": {"status": "Running", "current_batch_id": bid}}
+            )
+
+    if b.get("customer_id"):
+        await recompute_customer_balances(str(b["customer_id"]), persist=True)
+    fast_cache.clear()
+    await audit("restore", "batch", bid, user, {"delete_reason": b.get("delete_reason")}, {"batch_no": b.get("batch_no"), "status": b.get("status")})
+    return {"ok": True, "restored": True, "batch_no": b.get("batch_no")}
+
+
+@api.delete("/batches/{bid}/permanent")
+async def permanent_delete_batch(
+    bid: str,
+    user: dict = Depends(require_roles("Admin"))
+):
+    """Permanently delete a soft-deleted arrival/batch from the database (Admin only)."""
+    b = await db.batches.find_one({"id": bid}, {"_id": 0})
+    if not b:
+        raise HTTPException(status_code=404, detail="Batch not found")
+    if b.get("is_deleted") is not True:
+        raise HTTPException(status_code=400, detail="Move entry to Trash first before permanently deleting")
+
+    # Clean up FK references safely before permanent delete
+    await db.execute("UPDATE public.batches SET parent_batch_id = NULL WHERE parent_batch_id = %s::uuid", [bid])
+    await db.execute("UPDATE public.payments SET batch_id = NULL WHERE batch_id = %s::uuid", [bid])
+    await db.execute("DELETE FROM public.batch_status_history WHERE batch_id = %s::uuid", [bid])
+    await db.batches.delete_one({"id": bid})
+
+    if b.get("customer_id"):
+        await recompute_customer_balances(str(b["customer_id"]), persist=True)
+    fast_cache.clear()
+    await audit("permanent_delete", "batch", bid, user, b, None)
+    return {"ok": True, "permanently_deleted": True, "batch_no": b.get("batch_no")}
 
 
 # ---------------------------- PAYMENTS ----------------------------
@@ -4945,7 +5204,7 @@ async def get_reminder_statements(
         cust_query["branch_id"] = target_branch
     customers = await db.customers.find(cust_query, {"_id": 0}).sort("name", 1).to_list(1000)
     
-    b_filter = "WHERE branch_id::text = %s" if target_branch else ""
+    b_filter = "WHERE branch_id::text = %s AND COALESCE(is_deleted, FALSE) = FALSE" if target_branch else "WHERE COALESCE(is_deleted, FALSE) = FALSE"
     b_params = [target_branch] if target_branch else []
     
     batch_stats = await db.query(f"""
@@ -5191,7 +5450,7 @@ async def get_customer_weekly_statement(
         if br:
             br_name = br.get("name", "Factory")
 
-    where_clauses = ["b.customer_id = %s::uuid"]
+    where_clauses = ["b.customer_id = %s::uuid", "COALESCE(b.is_deleted, FALSE) = FALSE"]
     params = [customer_id]
 
     if only_pending:
@@ -5514,7 +5773,7 @@ async def dashboard(
         if cached:
             return cached
 
-    batch_where = ["1=1"]
+    batch_where = ["COALESCE(b.is_deleted, FALSE) = FALSE"]
     batch_params = []
     pay_where = ["1=1"]
     pay_params = []
@@ -5803,7 +6062,7 @@ async def dashboard_arrivals(
         if cached:
             return cached
     # Scoping
-    where_clauses = ["1=1"]
+    where_clauses = ["COALESCE(b.is_deleted, FALSE) = FALSE"]
     params = []
     
     if branch_id:
@@ -6096,7 +6355,7 @@ async def dashboard_arrivals(
                        b.status, b.parent_batch_id::text, b.customer_id::text
                 FROM public.batches b
                 LEFT JOIN public.machines m ON b.machine_id = m.id
-                WHERE {" OR ".join(where_parts)}
+                WHERE ({" OR ".join(where_parts)}) AND COALESCE(b.is_deleted, FALSE) = FALSE
             """
             s_rows = await db.query(siblings_sql, q_params)
             by_group = {}
@@ -6193,7 +6452,7 @@ async def reports_summary(
         if user.get("role") != "Admin":
             target_branch = user.get("branch_id")
 
-    b_where = "WHERE branch_id = %s" if target_branch else ""
+    b_where = "WHERE branch_id = %s AND COALESCE(is_deleted, FALSE) = FALSE" if target_branch else "WHERE COALESCE(is_deleted, FALSE) = FALSE"
     b_params = [target_branch] if target_branch else []
 
     p_where = "WHERE branch_id = %s" if target_branch else ""
@@ -6231,7 +6490,7 @@ async def reports_summary(
 
     machines_task = db.machines.find(m_filter, {"_id": 0}).to_list(50)
 
-    u_where = "WHERE machine_id IS NOT NULL AND branch_id = %s" if target_branch else "WHERE machine_id IS NOT NULL"
+    u_where = "WHERE machine_id IS NOT NULL AND COALESCE(is_deleted, FALSE) = FALSE AND branch_id = %s" if target_branch else "WHERE machine_id IS NOT NULL AND COALESCE(is_deleted, FALSE) = FALSE"
     u_params = [target_branch] if target_branch else []
     util_task = db.query(f"""
         SELECT machine_id::text as machine_id, COUNT(*) as cnt 
@@ -6277,7 +6536,7 @@ async def reports_summary(
 
     if out_machines:
         out_ids = [m["id"] for m in out_machines]
-        b_out_where = "WHERE machine_id = ANY(%s)"
+        b_out_where = "WHERE machine_id = ANY(%s) AND COALESCE(is_deleted, FALSE) = FALSE"
         b_out_params: list = [out_ids]
         if target_branch:
             b_out_where += " AND branch_id = %s"
@@ -6387,7 +6646,7 @@ async def reports_machine_wise(
             COALESCE(SUM(b.actual_dry_weight), 0) as total_dry_weight
         FROM public.machines m
         LEFT JOIN public.branches br ON m.branch_id = br.id
-        LEFT JOIN public.batches b ON b.machine_id = m.id
+        LEFT JOIN public.batches b ON b.machine_id = m.id AND COALESCE(b.is_deleted, FALSE) = FALSE
         WHERE {" AND ".join(where_clauses)}
         GROUP BY m.id, m.name, m.capacity, m.status, m.is_outsourced, 
                  m.vendor_name, m.vendor_phone, m.vendor_rate_per_kg,
@@ -6474,7 +6733,7 @@ async def reports_customer_wise(
             COALESCE(SUM(b.balance_amount), 0) as balance_amount
         FROM public.customers c
         LEFT JOIN public.branches br ON c.branch_id = br.id
-        LEFT JOIN public.batches b ON b.customer_id = c.id
+        LEFT JOIN public.batches b ON b.customer_id = c.id AND COALESCE(b.is_deleted, FALSE) = FALSE
         WHERE {" AND ".join(where_clauses)}
         GROUP BY c.id, c.name, c.code, c.mobile, c.address, c.branch_id, br.name
         HAVING COUNT(b.id) > 0
@@ -6633,10 +6892,13 @@ async def search(q: str, user: dict = Depends(get_current_user)):
             {"code": {"$regex": q, "$options": "i"}},
         ]
     }, {"_id": 0}).to_list(20)
-    bat = await db.batches.find({"$or": [
-        {"batch_no": {"$regex": q, "$options": "i"}},
-        {"receipt_no": {"$regex": q, "$options": "i"}},
-    ]}, {"_id": 0}).to_list(20)
+    bat = await db.batches.find({
+        "is_deleted": {"$ne": True},
+        "$or": [
+            {"batch_no": {"$regex": q, "$options": "i"}},
+            {"receipt_no": {"$regex": q, "$options": "i"}},
+        ]
+    }, {"_id": 0}).to_list(20)
     return {"customers": cust, "batches": bat}
 
 
@@ -6692,7 +6954,7 @@ async def delete_branch(bid: str, user: dict = Depends(require_roles("Admin"))):
         raise HTTPException(status_code=404, detail="Branch not found")
     
     # Check dependencies to prevent DB inconsistencies
-    batches = await db.batches.count_documents({"branch_id": bid})
+    batches = await db.batches.count_documents({"branch_id": bid, "is_deleted": {"$ne": True}})
     if batches > 0:
         raise HTTPException(status_code=400, detail="Cannot delete branch with configured batches/arrivals")
         
@@ -6970,6 +7232,7 @@ async def generate_branch_daily_summary(branch_id: str, target_date_str: Optiona
         FROM public.batches b
         LEFT JOIN public.customers c ON b.customer_id = c.id
         WHERE b.branch_id = %s::uuid
+          AND COALESCE(b.is_deleted, FALSE) = FALSE
           AND COALESCE(b.arrival_date::date, b.created_at::date) = %s::date
         GROUP BY c.name
         ORDER BY total_weight DESC
@@ -7001,6 +7264,7 @@ async def generate_branch_daily_summary(branch_id: str, target_date_str: Optiona
             COALESCE(SUM(b.raw_weight), 0) as running_weight
         FROM public.batches b
         WHERE b.branch_id = %s::uuid
+          AND COALESCE(b.is_deleted, FALSE) = FALSE
           AND b.status IN ('Loaded', 'Drying')
     """
     running_rows = await db.query(running_sql, [branch_id])
@@ -7015,6 +7279,7 @@ async def generate_branch_daily_summary(branch_id: str, target_date_str: Optiona
             COALESCE(SUM(b.actual_dry_weight), 0) as completed_dry_weight
         FROM public.batches b
         WHERE b.branch_id = %s::uuid
+          AND COALESCE(b.is_deleted, FALSE) = FALSE
           AND b.status IN ('Completed', 'Delivered')
           AND b.actual_dry_weight IS NOT NULL
           AND (
@@ -7053,6 +7318,7 @@ async def generate_branch_daily_summary(branch_id: str, target_date_str: Optiona
         FROM public.batches b
         LEFT JOIN public.customers c ON b.customer_id = c.id
         WHERE b.branch_id = %s::uuid
+          AND COALESCE(b.is_deleted, FALSE) = FALSE
           AND b.status = 'Delivered'
           AND (
             (b.delivered_at >= %s::timestamptz AND b.delivered_at <= %s::timestamptz)
@@ -7767,7 +8033,7 @@ async def export_all_database_records(req: Request):
     customers = await db.customers.find({}, {"_id": 0}).to_list(10000)
     products = await db.products.find({}, {"_id": 0}).to_list(200)
     machines = await db.machines.find({}, {"_id": 0}).to_list(200)
-    batches = await db.batches.find({}, {"_id": 0}).to_list(20000)
+    batches = await db.batches.find({"is_deleted": {"$ne": True}}, {"_id": 0}).to_list(20000)
     payments = await db.payments.find({}, {"_id": 0}).to_list(20000)
     expenses = await db.expenses.find({}, {"_id": 0}).to_list(20000)
     

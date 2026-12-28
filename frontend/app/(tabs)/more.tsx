@@ -118,18 +118,33 @@ export default function MoreScreen() {
           ))}
 
           {(user?.role === "Admin" || user?.role === "Manager") && (
-            <TouchableOpacity
-              testID="more-drying-rates"
-              style={styles.item}
-              onPress={() => router.push("/branch-rates")}
-              activeOpacity={0.85}
-            >
-              <View style={[styles.itemIcon, { backgroundColor: "#FFEBEE" }]}>
-                <MaterialCommunityIcons name="currency-inr" size={22} color="#D32F2F" />
-              </View>
-              <Text style={styles.itemLabel}>Drying Rates</Text>
-              <MaterialCommunityIcons name="chevron-right" size={20} color={colors.textLight} />
-            </TouchableOpacity>
+            <>
+              <TouchableOpacity
+                testID="more-drying-rates"
+                style={styles.item}
+                onPress={() => router.push("/branch-rates")}
+                activeOpacity={0.85}
+              >
+                <View style={[styles.itemIcon, { backgroundColor: "#FFEBEE" }]}>
+                  <MaterialCommunityIcons name="currency-inr" size={22} color="#D32F2F" />
+                </View>
+                <Text style={styles.itemLabel}>Drying Rates</Text>
+                <MaterialCommunityIcons name="chevron-right" size={20} color={colors.textLight} />
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                testID="more-deleted-batches"
+                style={styles.item}
+                onPress={() => router.push("/deleted-batches" as any)}
+                activeOpacity={0.85}
+              >
+                <View style={[styles.itemIcon, { backgroundColor: "#FEF2F2" }]}>
+                  <MaterialCommunityIcons name="trash-can-outline" size={22} color="#DC2626" />
+                </View>
+                <Text style={styles.itemLabel}>Deleted Entries (Trash)</Text>
+                <MaterialCommunityIcons name="chevron-right" size={20} color={colors.textLight} />
+              </TouchableOpacity>
+            </>
           )}
 
           {user?.role === "Admin" && (

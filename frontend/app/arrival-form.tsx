@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { View, Text, StyleSheet, ScrollView, KeyboardAvoidingView, Platform, TouchableOpacity, Image, ActivityIndicator, Modal, TextInput, Alert } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter, useFocusEffect } from "expo-router";
@@ -19,7 +19,17 @@ type Customer = { id: string; code: string; name: string; mobile: string; branch
 type Product = { id: string; name: string; default_rate: number; branch_rates?: Record<string, number> };
 type Branch = { id: string; name: string };
 
-function todayISO() { return new Date().toISOString().slice(0, 10); }
+function todayISO() {
+  const d = new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+function makeClientRequestId(): string {
+  return `arr_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+}
 
 async function pickFromLibrary(): Promise<string | null> {
   try {
@@ -80,6 +90,17 @@ export default function ArrivalForm() {
   const [photos, setPhotos] = useState<string[]>([]);
   const [photoSheet, setPhotoSheet] = useState(false);
   const [saving, setSaving] = useState(false);
+  const submittingRef = useRef(false);
+  const requestIdRef = useRef<string>(makeClientRequestId());
+  const [existingOnDate, setExistingOnDate] = useState<Array<{
+    id: string;
+    batch_no: string;
+    product_name?: string;
+    raw_weight: number;
+    bags?: number;
+    status: string;
+    created_at?: string;
+  }>>([]);
   const [successData, setSuccessData] = useState<{
     batchNo: string;
     receiptNo: string;
@@ -182,13 +203,43 @@ export default function ArrivalForm() {
     }
   }, [selectedCustomer, receivedFromEdited]);
 
+  // Regenerate idempotency key whenever key form inputs change
+  useEffect(() => {
+    requestIdRef.current = makeClientRequestId();
+  }, [customerId, productId, branchId, arrivalDate, rawWeight, bags]);
+
+  // Layer 1 Duplicate Prevention: Fetch any existing arrivals for this customer on the selected date
+  useEffect(() => {
+    let cancelled = false;
+    if (!customerId || !branchId || !/^\d{4}-\d{2}-\d{2}$/.test(arrivalDate)) {
+      setExistingOnDate([]);
+      return;
+    }
+    const qs = new URLSearchParams({
+      customer_id: customerId,
+      branch_id: branchId,
+      arrival_date: arrivalDate,
+    });
+    api<{ arrivals: any[] }>(`/arrivals/today-by-customer?${qs.toString()}`)
+      .then((res) => {
+        if (!cancelled) setExistingOnDate(res?.arrivals || []);
+      })
+      .catch(() => {
+        if (!cancelled) setExistingOnDate([]);
+      });
+    return () => { cancelled = true; };
+  }, [customerId, branchId, arrivalDate]);
+
   const submit = async (allowDuplicate: any = false) => {
     const isDuplicateAllowed = allowDuplicate === true;
+    // Layer 2 Duplicate Prevention: Synchronous double-tap lock
+    if (submittingRef.current) return;
     if (!customerId) return toast.show("Select customer", "error");
     if (!productId) return toast.show("Select product (type of spice)", "error");
     const w = parseFloat(rawWeight);
     if (!w || w <= 0) return toast.show("Enter valid weight", "error");
     if (!branchId) return toast.show("Branch required", "error");
+    submittingRef.current = true;
     setSaving(true);
     try {
       // Pre-check for duplicate if not already confirmed
@@ -205,22 +256,24 @@ export default function ArrivalForm() {
             `/arrivals/check-duplicate?${qs.toString()}`
           );
           if (check.is_duplicate && check.existing_batch) {
+            submittingRef.current = false;
             setSaving(false);
             const proceed = await confirm({
               title: "Duplicate Entry Alert",
-              message: `An arrival with identical details already exists:\n\n• Batch: ${check.existing_batch.batch_no}\n• Receipt: ${check.existing_batch.receipt_no}\n• Customer: ${check.existing_batch.customer_name}\n• Spice: ${check.existing_batch.product_name}\n• Weight: ${check.existing_batch.raw_weight} KG\n• Date: ${check.existing_batch.arrival_date}\n\nDo you want to record another arrival with identical details?`,
-              confirmText: "Yes, Save Anyway",
+              message: `An arrival with identical details already exists:\n\n• Batch: ${check.existing_batch.batch_no}\n• Receipt: ${check.existing_batch.receipt_no}\n• Customer: ${check.existing_batch.customer_name}\n• Spice: ${check.existing_batch.product_name}\n• Weight: ${check.existing_batch.raw_weight} KG\n• Date: ${check.existing_batch.arrival_date}\n\nDo you want to record this as a 2nd lot?`,
+              confirmText: "Yes, Save as 2nd Lot",
               cancelText: "Cancel (Avoid Duplicate)",
               variant: "warning",
               icon: "alert-outline",
             });
             if (proceed) {
+              requestIdRef.current = makeClientRequestId();
               await submit(true);
             }
             return;
           }
         } catch {
-          // If check fails for transient reasons, proceed to submit
+          // Backend POST /arrivals enforces duplicate check too
         }
       }
 
@@ -238,12 +291,15 @@ export default function ArrivalForm() {
           remarks,
           photos,
           allow_duplicate: isDuplicateAllowed,
+          client_request_id: requestIdRef.current,
         },
       });
 
       toast.show(`Arrival ${b.batch_no || ""} recorded & WhatsApp sent!`);
-      // Reset form fields to record the next arrival immediately
+      // Reset form fields and generate a fresh idempotency key for the next arrival
+      requestIdRef.current = makeClientRequestId();
       setCustomerId(null);
+      setExistingOnDate([]);
       setRawWeight("");
       setBags("");
       setReceivedFrom("");
@@ -253,21 +309,28 @@ export default function ArrivalForm() {
     } catch (e: any) {
       const errMsg = e?.message || "";
       if (errMsg.toLowerCase().includes("duplicate arrival detected")) {
+        submittingRef.current = false;
+        setSaving(false);
         const proceed = await confirm({
           title: "Duplicate Arrival Detected",
-          message: `${errMsg}\n\nDo you want to save this arrival anyway?`,
-          confirmText: "Yes, Save Anyway",
+          message: `${errMsg}\n\nDo you want to save this as a 2nd lot?`,
+          confirmText: "Yes, Save as 2nd Lot",
           cancelText: "Cancel (Avoid Duplicate)",
           variant: "warning",
           icon: "alert-outline",
         });
         if (proceed) {
+          requestIdRef.current = makeClientRequestId();
           await submit(true);
         }
+        return;
       } else {
         toast.show(errMsg || "Failed to record arrival", "error");
       }
-    } finally { setSaving(false); }
+    } finally {
+      submittingRef.current = false;
+      setSaving(false);
+    }
   };
 
   const addPhoto = (mode: "camera" | "library") => async () => {
@@ -322,6 +385,33 @@ export default function ArrivalForm() {
               onChange={(id) => { setCustomerId(id); setReceivedFromEdited(false); }}
               options={filteredCustomers.map(c => ({ id: c.id, name: c.name, sub: `${c.code} · ${c.mobile}` }))}
             />
+
+            {existingOnDate.length > 0 && (
+              <View style={styles.dupWarnBanner}>
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 6, marginBottom: 4 }}>
+                  <MaterialCommunityIcons name="alert-outline" size={16} color="#B45309" />
+                  <Text style={styles.dupWarnTitle}>
+                    Already Recorded on {arrivalDate} ({existingOnDate.length} {existingOnDate.length === 1 ? "lot" : "lots"})
+                  </Text>
+                </View>
+                {existingOnDate.slice(0, 3).map((ex) => (
+                  <TouchableOpacity
+                    key={ex.id}
+                    style={styles.dupWarnItem}
+                    onPress={() => router.push(`/batch/${ex.id}` as any)}
+                    activeOpacity={0.75}
+                  >
+                    <Text style={styles.dupWarnItemText} numberOfLines={1}>
+                      • {ex.batch_no} — {ex.raw_weight} kg {ex.product_name || ""} ({ex.status})
+                    </Text>
+                    <MaterialCommunityIcons name="open-in-new" size={13} color="#B45309" />
+                  </TouchableOpacity>
+                ))}
+                <Text style={styles.dupWarnFoot}>
+                  Check above to avoid duplicate entry before saving.
+                </Text>
+              </View>
+            )}
 
             <Input
               testID="arrival-received-from"
@@ -481,4 +571,22 @@ const styles = StyleSheet.create({
   smsActionBtnText: { color: "#1565C0", fontSize: 14, fontWeight: "700" },
   dismissBtn: { paddingVertical: 8, paddingHorizontal: spacing.md },
   dismissBtnText: { fontSize: 14, fontWeight: "700", color: colors.primary },
+  dupWarnBanner: {
+    backgroundColor: "#FFFBEB",
+    borderWidth: 1,
+    borderColor: "#FCD34D",
+    borderRadius: radius.lg,
+    padding: spacing.md,
+    marginBottom: spacing.md,
+  },
+  dupWarnTitle: { fontSize: 12.5, fontWeight: "800", color: "#92400E" },
+  dupWarnItem: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingVertical: 3,
+    gap: 8,
+  },
+  dupWarnItemText: { fontSize: 12, fontWeight: "700", color: "#78350F", flex: 1 },
+  dupWarnFoot: { fontSize: 11, color: "#B45309", marginTop: 4, fontWeight: "500" },
 });

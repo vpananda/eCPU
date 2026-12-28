@@ -44,6 +44,10 @@ export default function BatchDetail() {
   const [editOpen, setEditOpen] = useState(false);
   const [completeOpen, setCompleteOpen] = useState(false);
   const [qrModalOpen, setQrModalOpen] = useState(false);
+  const [deleteModalOpen, setDeleteModalOpen] = useState(false);
+  const [deleteReason, setDeleteReason] = useState("");
+  const [deleting, setDeleting] = useState(false);
+  const DELETE_REASONS = ["Duplicate Entry", "Wrong Weight", "Wrong Customer", "Test Entry", "Other"];
   const [newDate, setNewDate] = useState("");
   const [newWeight, setNewWeight] = useState("");
   const [newRate, setNewRate] = useState("");
@@ -140,31 +144,44 @@ export default function BatchDetail() {
 
   useFocusEffect(useCallback(() => { load(); }, [load]));
 
-  const handleDelete = async () => {
+  const openDeleteModal = () => {
+    setDeleteReason("");
+    setDeleteModalOpen(true);
+  };
+
+  const handleSoftDelete = async () => {
+    const r = deleteReason.trim();
+    if (r.length < 3) {
+      return toast.show("Please enter a reason (at least 3 characters)", "error");
+    }
+    setDeleting(true);
     try {
-      await api(`/batches/${id}`, { method: "DELETE" });
-      toast.show("Batch deleted successfully");
+      await api(`/batches/${id}?reason=${encodeURIComponent(r)}`, {
+        method: "DELETE",
+        body: { reason: r },
+      });
+      await storage.removeItem("cached_arrivals_dashboard");
+      setDeleteModalOpen(false);
+      toast.show("Entry moved to Deleted Entries (Trash)");
       router.back();
     } catch (e: any) {
-      toast.show(e.message, "error");
+      toast.show(e.message || "Failed to delete entry", "error");
+    } finally {
+      setDeleting(false);
     }
   };
 
-  const confirmDelete = () => {
-    if (Platform.OS === "web") {
-      const confirmed = window.confirm("Are you sure you want to delete this batch? All payments and history will be permanently deleted.");
-      if (confirmed) {
-        handleDelete();
-      }
-    } else {
-      Alert.alert(
-        "Delete Batch",
-        "Are you sure you want to delete this batch? All payments and history will be permanently deleted.",
-        [
-          { text: "Cancel", style: "cancel" },
-          { text: "Delete", style: "destructive", onPress: handleDelete }
-        ]
-      );
+  const handleRestoreFromDetail = async () => {
+    setUpdating(true);
+    try {
+      await api(`/batches/${id}/restore`, { method: "POST" });
+      await storage.removeItem("cached_arrivals_dashboard");
+      toast.show("Entry restored successfully!");
+      await load();
+    } catch (e: any) {
+      toast.show(e.message || "Failed to restore entry", "error");
+    } finally {
+      setUpdating(false);
     }
   };
 
@@ -359,6 +376,10 @@ export default function BatchDetail() {
   }
 
   const currentIdx = FLOW.indexOf(data.status);
+  const canSoftDelete =
+    !data?.is_deleted &&
+    (user?.role === "Admin" ||
+      ((user?.role === "Manager" || user?.role === "Store Incharge") && data?.status !== "Delivered"));
 
   return (
     <SafeAreaView style={styles.safe} edges={["top", "bottom"]}>
@@ -368,36 +389,136 @@ export default function BatchDetail() {
         </TouchableOpacity>
         <Text style={styles.title} numberOfLines={1}>Batch {data.batch_no}</Text>
         <View style={styles.headerActions}>
-          <TouchableOpacity
-            onPress={handleSendWhatsApp}
-            testID="batch-whatsapp"
-            style={[
-              styles.headerWhatsAppBtn,
-              data?.customer?.whatsapp_enabled === false && { opacity: 0.5, backgroundColor: colors.textLight }
-            ]}
-            disabled={sendingWa}
-          >
-            {sendingWa ? (
-              <ActivityIndicator size="small" color="#fff" />
-            ) : (
-              <>
-                <MaterialCommunityIcons name="whatsapp" size={15} color="#fff" />
-                <Text style={styles.headerWhatsAppText}>WhatsApp</Text>
-              </>
-            )}
-          </TouchableOpacity>
-          <TouchableOpacity onPress={openEditModal} testID="batch-edit" style={styles.headerEditBtn}>
-            <MaterialCommunityIcons name="pencil-outline" size={16} color={colors.primary} />
-            <Text style={styles.headerEditText}>Edit</Text>
-          </TouchableOpacity>
-          {user?.role === "Admin" && (
-            <TouchableOpacity onPress={confirmDelete} testID="batch-delete">
+          {!data?.is_deleted && (
+            <>
+              <TouchableOpacity
+                onPress={handleSendWhatsApp}
+                testID="batch-whatsapp"
+                style={[
+                  styles.headerWhatsAppBtn,
+                  data?.customer?.whatsapp_enabled === false && { opacity: 0.5, backgroundColor: colors.textLight }
+                ]}
+                disabled={sendingWa}
+              >
+                {sendingWa ? (
+                  <ActivityIndicator size="small" color="#fff" />
+                ) : (
+                  <>
+                    <MaterialCommunityIcons name="whatsapp" size={15} color="#fff" />
+                    <Text style={styles.headerWhatsAppText}>WhatsApp</Text>
+                  </>
+                )}
+              </TouchableOpacity>
+              <TouchableOpacity onPress={openEditModal} testID="batch-edit" style={styles.headerEditBtn}>
+                <MaterialCommunityIcons name="pencil-outline" size={16} color={colors.primary} />
+                <Text style={styles.headerEditText}>Edit</Text>
+              </TouchableOpacity>
+            </>
+          )}
+          {canSoftDelete && (
+            <TouchableOpacity onPress={openDeleteModal} testID="batch-delete">
               <MaterialCommunityIcons name="trash-can-outline" size={22} color={colors.danger} />
             </TouchableOpacity>
           )}
-          <StatusPill status={data.status} />
+          <StatusPill status={data?.is_deleted ? "Deleted" : data.status} />
         </View>
       </View>
+
+      {data?.is_deleted && (
+        <View style={styles.deletedBanner}>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.deletedBannerTitle}>Deleted Entry (In Trash)</Text>
+            <Text style={styles.deletedBannerSub}>
+              Reason: {data.delete_reason || "—"} · By {data.deleted_by_name || "Staff"}
+            </Text>
+          </View>
+          {(user?.role === "Admin" || user?.role === "Manager") && (
+            <TouchableOpacity
+              style={styles.deletedRestoreBtn}
+              onPress={handleRestoreFromDetail}
+              disabled={updating}
+              activeOpacity={0.8}
+            >
+              <MaterialCommunityIcons name="restore" size={15} color="#fff" />
+              <Text style={styles.deletedRestoreBtnText}>Restore</Text>
+            </TouchableOpacity>
+          )}
+        </View>
+      )}
+
+      {/* Soft Delete with Mandatory Reason Modal */}
+      <Modal visible={deleteModalOpen} transparent animationType="fade" onRequestClose={() => setDeleteModalOpen(false)}>
+        <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : "height"} style={styles.modalBg}>
+          <View style={styles.modalContent}>
+            <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: spacing.sm }}>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                <MaterialCommunityIcons name="trash-can-outline" size={20} color={colors.danger} />
+                <Text style={styles.modalTitle}>Delete Entry ({data.batch_no})</Text>
+              </View>
+              <TouchableOpacity onPress={() => setDeleteModalOpen(false)}>
+                <MaterialCommunityIcons name="close" size={22} color={colors.textMuted} />
+              </TouchableOpacity>
+            </View>
+
+            <Text style={styles.deleteHintText}>
+              This moves the arrival to Deleted Entries (Trash). Admin & Manager can retrieve it later if needed.
+            </Text>
+
+            <Text style={styles.modalLabel}>Select Quick Reason</Text>
+            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginBottom: spacing.md }}>
+              {DELETE_REASONS.map((r) => {
+                const active = deleteReason === r;
+                return (
+                  <TouchableOpacity
+                    key={r}
+                    style={[styles.pillOption, active && { backgroundColor: colors.danger, borderColor: colors.danger }]}
+                    onPress={() => setDeleteReason(r === "Other" ? "" : r)}
+                    activeOpacity={0.8}
+                  >
+                    <Text style={[styles.pillOptionText, active && { color: "#fff" }]}>{r}</Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+
+            <Text style={styles.modalLabel}>Reason for Deletion *</Text>
+            <TextInput
+              testID="batch-delete-reason-input"
+              style={[styles.modalInput, { height: 74, textAlignVertical: "top" }]}
+              value={deleteReason}
+              onChangeText={setDeleteReason}
+              multiline
+              placeholder="Explain why this entry is being deleted (e.g. Duplicate entry of B01891)..."
+              placeholderTextColor={colors.textLight}
+            />
+
+            <View style={{ flexDirection: "row", gap: spacing.sm, marginTop: spacing.sm }}>
+              <TouchableOpacity
+                style={[styles.deleteModalCancelBtn, { flex: 1 }]}
+                onPress={() => setDeleteModalOpen(false)}
+                disabled={deleting}
+              >
+                <Text style={styles.deleteModalCancelText}>Cancel</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                testID="batch-delete-confirm-btn"
+                style={[styles.deleteModalConfirmBtn, { flex: 1.5, opacity: deleting ? 0.6 : 1 }]}
+                onPress={handleSoftDelete}
+                disabled={deleting}
+              >
+                {deleting ? (
+                  <ActivityIndicator size="small" color="#fff" />
+                ) : (
+                  <>
+                    <MaterialCommunityIcons name="trash-can-outline" size={16} color="#fff" />
+                    <Text style={styles.deleteModalConfirmText}>Move to Trash</Text>
+                  </>
+                )}
+              </TouchableOpacity>
+            </View>
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
 
       {/* Edit Batch / Processed Yield Modal */}
       <Modal visible={editOpen} transparent animationType="fade" onRequestClose={() => setEditOpen(false)}>
@@ -1464,4 +1585,50 @@ const styles = StyleSheet.create({
     fontWeight: "800",
     color: "#166534",
   },
+  deletedBanner: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    backgroundColor: "#FEF2F2",
+    borderBottomWidth: 1,
+    borderBottomColor: "#FECACA",
+    paddingHorizontal: spacing.lg,
+    paddingVertical: 10,
+  },
+  deletedBannerTitle: { fontSize: 13, fontWeight: "800", color: "#991B1B" },
+  deletedBannerSub: { fontSize: 11.5, color: "#B91C1C", marginTop: 2 },
+  deletedRestoreBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    backgroundColor: colors.primary,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: radius.md,
+  },
+  deletedRestoreBtnText: { fontSize: 12, fontWeight: "800", color: "#fff" },
+  deleteHintText: {
+    fontSize: 12.5,
+    color: colors.textMuted,
+    marginBottom: spacing.md,
+    lineHeight: 18,
+  },
+  deleteModalCancelBtn: {
+    paddingVertical: 12,
+    borderRadius: radius.lg,
+    backgroundColor: "#F3F4F6",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  deleteModalCancelText: { fontSize: 13.5, fontWeight: "700", color: colors.textMuted },
+  deleteModalConfirmBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+    paddingVertical: 12,
+    borderRadius: radius.lg,
+    backgroundColor: colors.danger,
+  },
+  deleteModalConfirmText: { fontSize: 13.5, fontWeight: "800", color: "#fff" },
 });

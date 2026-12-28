@@ -749,29 +749,32 @@ export default function Dashboard() {
 
               {/* Drying Division Header */}
               <View style={styles.hubDivisionBar}>
-                <Text style={styles.hubDivisionTitle}>DRYING OPERATIONS BREAKDOWN</Text>
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                  <MaterialCommunityIcons name="fire" size={14} color="#14532D" />
+                  <Text style={styles.hubDivisionTitle}>DRYING OPERATIONS BREAKDOWN</Text>
+                </View>
               </View>
 
               {/* Drying Cards Grid: In-House vs Outsource */}
               <View style={styles.hubDryingGrid}>
                 {/* In-House Drying Tile */}
                 <TouchableOpacity
-                  style={[styles.hubDryingTile, { borderColor: "#C8E6C9", backgroundColor: "#FAFCFA" }]}
+                  style={[styles.hubDryingTile, { borderColor: "#86EFAC", backgroundColor: "#FFFFFF" }]}
                   onPress={() => router.push({ pathname: "/batches", params: { status: "Drying" } })}
                   activeOpacity={0.85}
                 >
                   <View style={styles.hubDryingTileHeader}>
                     <View style={styles.hubDryingTagInhouse}>
-                      <MaterialCommunityIcons name="factory" size={13} color="#2E7D32" />
+                      <MaterialCommunityIcons name="factory" size={13} color="#166534" />
                       <Text style={styles.hubDryingTagTextInhouse}>IN-HOUSE</Text>
                     </View>
-                    <View style={[styles.statusDotMini, { backgroundColor: (data?.period_drying ? data.period_drying.inhouse_weight > 0 : isInhouseRunning) ? "#2E7D32" : "#94A3B8" }]} />
+                    <View style={[styles.statusDotMini, { backgroundColor: (data?.period_drying ? data.period_drying.inhouse_weight > 0 : isInhouseRunning) ? "#16A34A" : "#94A3B8" }]} />
                   </View>
 
-                  <Text style={[styles.hubDryingWeight, { color: "#1B5E20" }]} numberOfLines={1}>
+                  <Text style={[styles.hubDryingWeight, { color: "#14532D" }]} numberOfLines={1}>
                     {fmtNum(data?.period_drying ? data.period_drying.inhouse_weight : (data?.today_arrival?.inhouse_processing_weight || 0), "", " KG")}
                   </Text>
-                  <Text style={styles.hubDryingSubtitle}>Plant Dryers</Text>
+                  <Text style={[styles.hubDryingSubtitle, { color: "#166534" }]}>Plant Dryers</Text>
                   <View style={styles.hubDryingBadge}>
                     <Text style={styles.hubDryingBadgeText}>
                       {(() => {
@@ -787,24 +790,24 @@ export default function Dashboard() {
 
                 {/* Outsource Drying Tile */}
                 <TouchableOpacity
-                  style={[styles.hubDryingTile, { borderColor: "#FFE0B2", backgroundColor: "#FFFDF9" }]}
+                  style={[styles.hubDryingTile, { borderColor: "#FDBA74", backgroundColor: "#FFFBF5" }]}
                   onPress={() => router.push({ pathname: "/batches", params: { status: "Drying" } })}
                   activeOpacity={0.85}
                 >
                   <View style={styles.hubDryingTileHeader}>
                     <View style={styles.hubDryingTagOutsource}>
-                      <MaterialCommunityIcons name="truck-delivery-outline" size={13} color="#E65100" />
+                      <MaterialCommunityIcons name="truck-delivery-outline" size={13} color="#C2410C" />
                       <Text style={styles.hubDryingTagTextOutsource}>OUTSOURCE</Text>
                     </View>
-                    <View style={[styles.statusDotMini, { backgroundColor: (data?.period_drying ? data.period_drying.outsourced_weight > 0 : isOutsourceRunning) ? "#E65100" : "#94A3B8" }]} />
+                    <View style={[styles.statusDotMini, { backgroundColor: (data?.period_drying ? data.period_drying.outsourced_weight > 0 : isOutsourceRunning) ? "#EA580C" : "#94A3B8" }]} />
                   </View>
 
-                  <Text style={[styles.hubDryingWeight, { color: "#E65100" }]} numberOfLines={1}>
+                  <Text style={[styles.hubDryingWeight, { color: "#C2410C" }]} numberOfLines={1}>
                     {fmtNum(data?.period_drying ? data.period_drying.outsourced_weight : (data?.today_arrival?.outsourced_processing_weight || 0), "", " KG")}
                   </Text>
-                  <Text style={styles.hubDryingSubtitle}>Vendor Contract</Text>
-                  <View style={[styles.hubDryingBadge, { backgroundColor: "#FFF3E0" }]}>
-                    <Text style={[styles.hubDryingBadgeText, { color: "#E65100" }]}>
+                  <Text style={[styles.hubDryingSubtitle, { color: "#9A3412" }]}>Vendor Contract</Text>
+                  <View style={[styles.hubDryingBadge, { backgroundColor: "#FFF3E0", borderColor: "#FED7AA" }]}>
+                    <Text style={[styles.hubDryingBadgeText, { color: "#C2410C" }]}>
                       {(() => {
                         const pd = data?.period_drying;
                         const count = pd ? pd.outsourced_count : (data?.today_arrival?.outsourced_processing_count || 0);
@@ -2801,24 +2804,24 @@ const styles = StyleSheet.create({
     letterSpacing: -0.2,
   },
   hubDivisionBar: {
-    backgroundColor: "#F1F5F9",
-    paddingVertical: 6,
+    backgroundColor: "#D4E8DC",
+    paddingVertical: 8,
     paddingHorizontal: 16,
     borderTopWidth: 1,
     borderBottomWidth: 1,
-    borderColor: "#E2E8F0",
+    borderColor: "#B7D9C5",
   },
   hubDivisionTitle: {
-    fontSize: 10,
+    fontSize: 10.5,
     fontWeight: "800",
-    color: "#475569",
+    color: "#14532D",
     letterSpacing: 0.8,
   },
   hubDryingGrid: {
     flexDirection: "row",
     padding: 12,
     gap: 10,
-    backgroundColor: "#FFFFFF",
+    backgroundColor: "#E4F0E8",
   },
   hubDryingTile: {
     flex: 1,
@@ -2827,6 +2830,7 @@ const styles = StyleSheet.create({
     borderWidth: 1.5,
     justifyContent: "space-between",
     minHeight: 115,
+    ...shadow.sm,
   },
   hubDryingTileHeader: {
     flexDirection: "row",
@@ -2838,15 +2842,17 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: 4,
-    backgroundColor: "#E8F5E9",
-    paddingHorizontal: 6,
+    backgroundColor: "#EAF7EE",
+    borderWidth: 1,
+    borderColor: "#BBF7D0",
+    paddingHorizontal: 7,
     paddingVertical: 3,
-    borderRadius: 6,
+    borderRadius: 7,
   },
   hubDryingTagTextInhouse: {
     fontSize: 9.5,
     fontWeight: "800",
-    color: "#2E7D32",
+    color: "#166534",
     letterSpacing: 0.5,
   },
   hubDryingTagOutsource: {
@@ -2854,14 +2860,16 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 4,
     backgroundColor: "#FFF3E0",
-    paddingHorizontal: 6,
+    borderWidth: 1,
+    borderColor: "#FED7AA",
+    paddingHorizontal: 7,
     paddingVertical: 3,
-    borderRadius: 6,
+    borderRadius: 7,
   },
   hubDryingTagTextOutsource: {
     fontSize: 9.5,
     fontWeight: "800",
-    color: "#E65100",
+    color: "#C2410C",
     letterSpacing: 0.5,
   },
   statusDotMini: {
@@ -2876,22 +2884,24 @@ const styles = StyleSheet.create({
   },
   hubDryingSubtitle: {
     fontSize: 11,
-    color: "#64748B",
+    color: "#475569",
     fontWeight: "600",
     marginTop: 2,
   },
   hubDryingBadge: {
-    backgroundColor: "#E8F5E9",
-    paddingHorizontal: 6,
+    backgroundColor: "#EAF7EE",
+    borderWidth: 1,
+    borderColor: "#BBF7D0",
+    paddingHorizontal: 7,
     paddingVertical: 3,
-    borderRadius: 6,
+    borderRadius: 7,
     alignSelf: "flex-start",
     marginTop: 8,
   },
   hubDryingBadgeText: {
     fontSize: 10,
     fontWeight: "700",
-    color: "#2E7D32",
+    color: "#166534",
   },
 
   /* Finance 3-card Row */

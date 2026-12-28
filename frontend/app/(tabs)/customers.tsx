@@ -1,6 +1,6 @@
 import React, { useCallback, useState, useRef, useEffect } from "react";
 import { View, Text, StyleSheet, FlatList, TextInput, TouchableOpacity, ActivityIndicator, ScrollView, Modal, Animated, Easing, Platform } from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
+import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import { useRouter, useFocusEffect } from "expo-router";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import { api } from "@/src/api";
@@ -13,17 +13,69 @@ type Customer = { id: string; code: string; name: string; mobile: string; villag
 
 const STATUSES = ["All", "Active", "Inactive"];
 
+type PaymentFilterKey = "All" | "FullyPaid" | "PartialPaid" | "NoPayment";
+type SortByKey = "name" | "arrivals" | "billed" | "pending";
+
+const PAYMENT_OPTIONS: { key: PaymentFilterKey; label: string; icon: string; color?: string }[] = [
+  { key: "All", label: "All Payments", icon: "credit-card-outline" },
+  { key: "FullyPaid", label: "Fully Paid", icon: "check-circle-outline", color: colors.success },
+  { key: "PartialPaid", label: "Partially Paid", icon: "alert-circle-outline", color: colors.accent },
+  { key: "NoPayment", label: "No Payment", icon: "close-circle-outline", color: colors.danger },
+];
+
+const SORT_OPTIONS: { key: SortByKey; label: string; icon: string }[] = [
+  { key: "name", label: "Name (A–Z)", icon: "sort-alphabetical-ascending" },
+  { key: "arrivals", label: "Most Arrivals", icon: "history" },
+  { key: "billed", label: "Total Billed", icon: "cash" },
+  { key: "pending", label: "Highest Pending", icon: "cash-minus" },
+];
+
 export default function CustomersScreen() {
   const { user, branches, selectedBranchId, setSelectedBranchId } = useAuth();
   const { isSyncing, triggerSync } = useSync();
+  const insets = useSafeAreaInsets();
   const router = useRouter();
   const [list, setList] = useState<Customer[]>([]);
   const [q, setQ] = useState("");
   const [filter, setFilter] = useState("Active");
   const [loading, setLoading] = useState(true);
   const [branchModalOpen, setBranchModalOpen] = useState(false);
-  const [paymentFilter, setPaymentFilter] = useState<"All" | "FullyPaid" | "PartialPaid" | "NoPayment">("All");
-  const [sortBy, setSortBy] = useState<"name" | "arrivals" | "billed" | "pending">("name");
+  const [filterModalOpen, setFilterModalOpen] = useState(false);
+  const [paymentFilter, setPaymentFilter] = useState<PaymentFilterKey>("All");
+  const [sortBy, setSortBy] = useState<SortByKey>("name");
+  const [draftPaymentFilter, setDraftPaymentFilter] = useState<PaymentFilterKey>("All");
+  const [draftSortBy, setDraftSortBy] = useState<SortByKey>("name");
+
+  const activeFilterCount = (paymentFilter !== "All" ? 1 : 0) + (sortBy !== "name" ? 1 : 0);
+
+  const openFilterModal = () => {
+    setDraftPaymentFilter(paymentFilter);
+    setDraftSortBy(sortBy);
+    setFilterModalOpen(true);
+  };
+
+  const applyFilterModal = () => {
+    setPaymentFilter(draftPaymentFilter);
+    setSortBy(draftSortBy);
+    setFilterModalOpen(false);
+  };
+
+  const resetAllFilters = () => {
+    setPaymentFilter("All");
+    setSortBy("name");
+    setDraftPaymentFilter("All");
+    setDraftSortBy("name");
+    setFilterModalOpen(false);
+  };
+
+  const handleSelectBranch = (bid: string) => {
+    setSelectedBranchId(bid);
+    setBranchModalOpen(false);
+    if (q) {
+      setQ("");
+      load("", filter);
+    }
+  };
 
   const spinVal = useRef(new Animated.Value(0)).current;
 
@@ -160,22 +212,45 @@ export default function CustomersScreen() {
         </View>
       </View>
 
-      {/* Status Filter Chips */}
-      <View style={styles.filterContainer}>
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipsScroll}>
+      {/* Status Filter Row + Compact Filter & Sort Button */}
+      <View style={styles.statusFilterRow}>
+        <View style={styles.statusPillsWrap}>
           {STATUSES.map(s => (
             <TouchableOpacity
               key={s}
               testID={`customers-filter-${s.toLowerCase()}`}
               style={[styles.chip, filter === s && styles.chipSelected]}
               onPress={() => setFilter(s)}
+              activeOpacity={0.8}
             >
               <Text style={[styles.chipText, filter === s && styles.chipTextSelected]}>{s}</Text>
             </TouchableOpacity>
           ))}
-        </ScrollView>
+        </View>
+
+        <TouchableOpacity
+          testID="customers-open-filter-modal"
+          style={[styles.filterTriggerBtn, activeFilterCount > 0 && styles.filterTriggerBtnActive]}
+          onPress={openFilterModal}
+          activeOpacity={0.8}
+        >
+          <MaterialCommunityIcons
+            name="tune-variant"
+            size={15}
+            color={activeFilterCount > 0 ? "#FFFFFF" : colors.primary}
+          />
+          <Text style={[styles.filterTriggerText, activeFilterCount > 0 && styles.filterTriggerTextActive]}>
+            Filter
+          </Text>
+          {activeFilterCount > 0 && (
+            <View style={styles.filterCountBadge}>
+              <Text style={styles.filterCountBadgeText}>{activeFilterCount}</Text>
+            </View>
+          )}
+        </TouchableOpacity>
       </View>
 
+      {/* Search Bar */}
       <View style={styles.searchWrap}>
         <MaterialCommunityIcons name="magnify" size={20} color={colors.textMuted} />
         <TextInput
@@ -195,95 +270,40 @@ export default function CustomersScreen() {
         ) : null}
       </View>
 
-      {/* Payment Filter Row */}
-      <View style={{ marginBottom: spacing.xs, marginTop: spacing.xs }}>
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipsScroll}>
-          <TouchableOpacity
-            testID="customers-pay-filter-all"
-            style={[styles.smallChip, paymentFilter === "All" && styles.chipSelected]}
-            onPress={() => setPaymentFilter("All")}
-            activeOpacity={0.8}
-          >
-            <MaterialCommunityIcons name="credit-card-outline" size={14} color={paymentFilter === "All" ? "#fff" : colors.textMuted} style={{ marginRight: 4 }} />
-            <Text style={[styles.smallChipText, paymentFilter === "All" && { color: "#fff" }]}>All Payments</Text>
-          </TouchableOpacity>
-          
-          <TouchableOpacity
-            testID="customers-pay-filter-fully"
-            style={[styles.smallChip, paymentFilter === "FullyPaid" && styles.chipSelected]}
-            onPress={() => setPaymentFilter("FullyPaid")}
-            activeOpacity={0.8}
-          >
-            <MaterialCommunityIcons name="check-circle-outline" size={14} color={paymentFilter === "FullyPaid" ? "#fff" : colors.success} style={{ marginRight: 4 }} />
-            <Text style={[styles.smallChipText, paymentFilter === "FullyPaid" && { color: "#fff" }]}>Fully Paid</Text>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            testID="customers-pay-filter-partial"
-            style={[styles.smallChip, paymentFilter === "PartialPaid" && styles.chipSelected]}
-            onPress={() => setPaymentFilter("PartialPaid")}
-            activeOpacity={0.8}
-          >
-            <MaterialCommunityIcons name="alert-circle-outline" size={14} color={paymentFilter === "PartialPaid" ? "#fff" : colors.accent} style={{ marginRight: 4 }} />
-            <Text style={[styles.smallChipText, paymentFilter === "PartialPaid" && { color: "#fff" }]}>Partially Paid</Text>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            testID="customers-pay-filter-none"
-            style={[styles.smallChip, paymentFilter === "NoPayment" && styles.chipSelected]}
-            onPress={() => setPaymentFilter("NoPayment")}
-            activeOpacity={0.8}
-          >
-            <MaterialCommunityIcons name="close-circle-outline" size={14} color={paymentFilter === "NoPayment" ? "#fff" : colors.danger} style={{ marginRight: 4 }} />
-            <Text style={[styles.smallChipText, paymentFilter === "NoPayment" && { color: "#fff" }]}>No Payment</Text>
-          </TouchableOpacity>
-        </ScrollView>
-      </View>
-
-      {/* Sort Options Row */}
-      <View style={{ marginBottom: spacing.xs }}>
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipsScroll}>
-          <TouchableOpacity
-            testID="customers-sort-name"
-            style={[styles.smallChip, sortBy === "name" && styles.chipSelected]}
-            onPress={() => setSortBy("name")}
-            activeOpacity={0.8}
-          >
-            <MaterialCommunityIcons name="sort-alphabetical-ascending" size={14} color={sortBy === "name" ? "#fff" : colors.textMuted} style={{ marginRight: 4 }} />
-            <Text style={[styles.smallChipText, sortBy === "name" && { color: "#fff" }]}>Name</Text>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            testID="customers-sort-arrivals"
-            style={[styles.smallChip, sortBy === "arrivals" && styles.chipSelected]}
-            onPress={() => setSortBy("arrivals")}
-            activeOpacity={0.8}
-          >
-            <MaterialCommunityIcons name="history" size={14} color={sortBy === "arrivals" ? "#fff" : colors.textMuted} style={{ marginRight: 4 }} />
-            <Text style={[styles.smallChipText, sortBy === "arrivals" && { color: "#fff" }]}>Arrivals</Text>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            testID="customers-sort-billed"
-            style={[styles.smallChip, sortBy === "billed" && styles.chipSelected]}
-            onPress={() => setSortBy("billed")}
-            activeOpacity={0.8}
-          >
-            <MaterialCommunityIcons name="cash" size={14} color={sortBy === "billed" ? "#fff" : colors.textMuted} style={{ marginRight: 4 }} />
-            <Text style={[styles.smallChipText, sortBy === "billed" && { color: "#fff" }]}>Total Billed</Text>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            testID="customers-sort-pending"
-            style={[styles.smallChip, sortBy === "pending" && styles.chipSelected]}
-            onPress={() => setSortBy("pending")}
-            activeOpacity={0.8}
-          >
-            <MaterialCommunityIcons name="cash-minus" size={14} color={sortBy === "pending" ? "#fff" : colors.textMuted} style={{ marginRight: 4 }} />
-            <Text style={[styles.smallChipText, sortBy === "pending" && { color: "#fff" }]}>Highest Pending</Text>
-          </TouchableOpacity>
-        </ScrollView>
-      </View>
+      {/* Active Filter Summary Strip (only visible when non-default filter/sort is active) */}
+      {activeFilterCount > 0 && (
+        <View style={styles.activeSummaryRow}>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.activeSummaryScroll}>
+            {paymentFilter !== "All" && (
+              <TouchableOpacity
+                style={styles.activeSummaryPill}
+                onPress={() => setPaymentFilter("All")}
+                activeOpacity={0.75}
+              >
+                <Text style={styles.activeSummaryPillText}>
+                  {PAYMENT_OPTIONS.find(o => o.key === paymentFilter)?.label}
+                </Text>
+                <MaterialCommunityIcons name="close" size={13} color={colors.primaryDark} />
+              </TouchableOpacity>
+            )}
+            {sortBy !== "name" && (
+              <TouchableOpacity
+                style={styles.activeSummaryPill}
+                onPress={() => setSortBy("name")}
+                activeOpacity={0.75}
+              >
+                <Text style={styles.activeSummaryPillText}>
+                  Sort: {SORT_OPTIONS.find(o => o.key === sortBy)?.label}
+                </Text>
+                <MaterialCommunityIcons name="close" size={13} color={colors.primaryDark} />
+              </TouchableOpacity>
+            )}
+            <TouchableOpacity onPress={resetAllFilters} style={styles.activeResetBtn} activeOpacity={0.7}>
+              <Text style={styles.activeResetText}>Reset</Text>
+            </TouchableOpacity>
+          </ScrollView>
+        </View>
+      )}
 
 
 
@@ -296,13 +316,39 @@ export default function CustomersScreen() {
           refreshing={loading}
           onRefresh={() => load(q, filter)}
           contentContainerStyle={{ padding: spacing.xl, paddingBottom: 120, gap: spacing.md }}
-          ListEmptyComponent={() => (
-            <View style={styles.empty}>
-              <MaterialCommunityIcons name="account-search-outline" size={48} color={colors.textLight} />
-              <Text style={styles.emptyText}>No customers yet</Text>
-              <Text style={styles.emptySub}>Tap + to add your first customer</Text>
-            </View>
-          )}
+          ListEmptyComponent={() => {
+            const hasActiveSearchOrFilter = Boolean(q.trim()) || paymentFilter !== "All";
+            return (
+              <View style={styles.empty}>
+                <MaterialCommunityIcons name="account-search-outline" size={48} color={colors.textLight} />
+                <Text style={styles.emptyText}>
+                  {hasActiveSearchOrFilter ? "No matching customers" : "No customers yet"}
+                </Text>
+                <Text style={styles.emptySub}>
+                  {q.trim()
+                    ? `No results for "${q.trim()}"`
+                    : paymentFilter !== "All"
+                    ? "Try clearing your payment filter"
+                    : "Tap + to add your first customer"}
+                </Text>
+                {hasActiveSearchOrFilter && (
+                  <TouchableOpacity
+                    style={styles.emptyClearBtn}
+                    onPress={() => {
+                      setQ("");
+                      setPaymentFilter("All");
+                      setSortBy("name");
+                      load("", filter);
+                    }}
+                    activeOpacity={0.8}
+                  >
+                    <MaterialCommunityIcons name="filter-remove-outline" size={15} color="#fff" />
+                    <Text style={styles.emptyClearBtnText}>Clear Filters</Text>
+                  </TouchableOpacity>
+                )}
+              </View>
+            );
+          }}
           renderItem={({ item }) => (
             <TouchableOpacity
               testID={`customer-${item.id}`}
@@ -378,10 +424,7 @@ export default function CustomersScreen() {
             <ScrollView style={styles.modalScroll}>
               <TouchableOpacity
                 style={[styles.modalItem, !selectedBranchId && styles.modalItemSelected]}
-                onPress={() => {
-                  setSelectedBranchId("");
-                  setBranchModalOpen(false);
-                }}
+                onPress={() => handleSelectBranch("")}
               >
                 <Text style={[styles.modalItemText, !selectedBranchId && styles.modalItemTextSelected]}>
                   All Branches
@@ -393,10 +436,7 @@ export default function CustomersScreen() {
                 <TouchableOpacity
                   key={b.id}
                   style={[styles.modalItem, selectedBranchId === b.id && styles.modalItemSelected]}
-                  onPress={() => {
-                    setSelectedBranchId(b.id);
-                    setBranchModalOpen(false);
-                  }}
+                  onPress={() => handleSelectBranch(b.id)}
                 >
                   <Text style={[styles.modalItemText, selectedBranchId === b.id && styles.modalItemTextSelected]}>
                     {b.name}
@@ -411,13 +451,107 @@ export default function CustomersScreen() {
           </View>
         </View>
       </Modal>
+
+      {/* Filter & Sort Bottom Sheet Modal */}
+      <Modal
+        visible={filterModalOpen}
+        animationType="slide"
+        transparent
+        onRequestClose={() => setFilterModalOpen(false)}
+      >
+        <View style={styles.modalOverlay}>
+          <TouchableOpacity style={styles.modalBackdrop} onPress={() => setFilterModalOpen(false)} />
+          <View style={[styles.modalSheet, { paddingBottom: Math.max(spacing.xl, (insets.bottom || 0) + 16) }]}>
+            <View style={styles.modalHandle} />
+            <View style={styles.filterModalHeader}>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                <MaterialCommunityIcons name="tune-variant" size={20} color={colors.primary} />
+                <Text style={styles.filterModalTitle}>Filter & Sort Customers</Text>
+              </View>
+              <TouchableOpacity onPress={() => setFilterModalOpen(false)} style={styles.filterModalCloseIcon}>
+                <MaterialCommunityIcons name="close" size={18} color={colors.textMuted} />
+              </TouchableOpacity>
+            </View>
+
+            <ScrollView showsVerticalScrollIndicator={false} style={{ maxHeight: 420 }}>
+              <Text style={styles.filterSectionLabel}>PAYMENT STATUS</Text>
+              <View style={styles.filterOptionsGrid}>
+                {PAYMENT_OPTIONS.map(opt => {
+                  const selected = draftPaymentFilter === opt.key;
+                  return (
+                    <TouchableOpacity
+                      key={opt.key}
+                      testID={`customers-pay-filter-${opt.key.toLowerCase()}`}
+                      style={[styles.filterOptionPill, selected && styles.filterOptionPillSelected]}
+                      onPress={() => setDraftPaymentFilter(opt.key)}
+                      activeOpacity={0.8}
+                    >
+                      <MaterialCommunityIcons
+                        name={opt.icon as any}
+                        size={16}
+                        color={selected ? "#FFFFFF" : (opt.color || colors.textMuted)}
+                      />
+                      <Text style={[styles.filterOptionText, selected && styles.filterOptionTextSelected]} numberOfLines={1}>
+                        {opt.label}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+
+              <Text style={[styles.filterSectionLabel, { marginTop: spacing.lg }]}>SORT BY</Text>
+              <View style={styles.filterOptionsGrid}>
+                {SORT_OPTIONS.map(opt => {
+                  const selected = draftSortBy === opt.key;
+                  return (
+                    <TouchableOpacity
+                      key={opt.key}
+                      testID={`customers-sort-${opt.key}`}
+                      style={[styles.filterOptionPill, selected && styles.filterOptionPillSelected]}
+                      onPress={() => setDraftSortBy(opt.key)}
+                      activeOpacity={0.8}
+                    >
+                      <MaterialCommunityIcons
+                        name={opt.icon as any}
+                        size={16}
+                        color={selected ? "#FFFFFF" : colors.textMuted}
+                      />
+                      <Text style={[styles.filterOptionText, selected && styles.filterOptionTextSelected]} numberOfLines={1}>
+                        {opt.label}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            </ScrollView>
+
+            <View style={styles.filterModalFooter}>
+              <TouchableOpacity
+                style={styles.filterResetBtn}
+                onPress={resetAllFilters}
+                activeOpacity={0.8}
+              >
+                <Text style={styles.filterResetBtnText}>Reset</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.filterApplyBtn}
+                onPress={applyFilterModal}
+                activeOpacity={0.85}
+              >
+                <MaterialCommunityIcons name="check" size={16} color="#FFFFFF" />
+                <Text style={styles.filterApplyBtnText}>Apply</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: colors.bg },
-  header: { flexDirection: "row", alignItems: "center", padding: spacing.xl, paddingBottom: spacing.md },
+  header: { flexDirection: "row", alignItems: "center", paddingHorizontal: spacing.xl, paddingTop: spacing.lg, paddingBottom: spacing.sm },
   title: { fontSize: 26, fontWeight: "800", color: colors.text, letterSpacing: -0.5 },
   subtitle: { fontSize: 13, color: colors.textMuted, marginTop: 2 },
   addBtn: { width: 42, height: 42, borderRadius: 21, backgroundColor: colors.primary, alignItems: "center", justifyContent: "center", ...shadow.fab },
@@ -428,10 +562,11 @@ const styles = StyleSheet.create({
   deletedText: { fontSize: 10, fontWeight: "800", color: colors.danger, letterSpacing: 0.4 },
   searchWrap: {
     flexDirection: "row", alignItems: "center", gap: spacing.sm,
-    marginHorizontal: spacing.xl, backgroundColor: colors.card,
+    marginHorizontal: spacing.xl, marginTop: spacing.sm, marginBottom: spacing.xs,
+    backgroundColor: colors.card,
     borderRadius: radius.lg, paddingHorizontal: spacing.md, borderWidth: 1, borderColor: colors.border,
   },
-  searchInput: { flex: 1, paddingVertical: 12, fontSize: 14, color: colors.text },
+  searchInput: { flex: 1, paddingVertical: 10, fontSize: 14, color: colors.text },
   item: { flexDirection: "row", alignItems: "center", backgroundColor: colors.card, padding: spacing.md, borderRadius: radius.xl, gap: spacing.md, ...shadow.card },
   avatar: { width: 44, height: 44, borderRadius: 22, backgroundColor: colors.primary50, alignItems: "center", justifyContent: "center" },
   avatarText: { fontSize: 18, fontWeight: "800", color: colors.primary },
@@ -446,12 +581,34 @@ const styles = StyleSheet.create({
   statText: { fontSize: 11, fontWeight: "600", color: colors.textMuted },
   empty: { alignItems: "center", paddingVertical: 60, gap: 6 },
   emptyText: { fontSize: 16, color: colors.text, fontWeight: "700", marginTop: 12 },
-  emptySub: { fontSize: 13, color: colors.textMuted },
-  filterContainer: { marginTop: spacing.md },
-  chipsScroll: { paddingHorizontal: spacing.xl, gap: spacing.sm, paddingBottom: 2 },
+  emptySub: { fontSize: 13, color: colors.textMuted, textAlign: "center" },
+  emptyClearBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    marginTop: spacing.md,
+    backgroundColor: colors.primary,
+    paddingHorizontal: 16,
+    paddingVertical: 9,
+    borderRadius: radius.pill,
+  },
+  emptyClearBtnText: { fontSize: 13, fontWeight: "700", color: "#FFFFFF" },
+  statusFilterRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingHorizontal: spacing.xl,
+    gap: spacing.sm,
+  },
+  statusPillsWrap: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    flexShrink: 1,
+  },
   chip: {
-    paddingHorizontal: 14,
-    paddingVertical: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
     borderRadius: radius.pill,
     backgroundColor: colors.card,
     borderWidth: 1,
@@ -462,11 +619,174 @@ const styles = StyleSheet.create({
     borderColor: colors.primary,
   },
   chipText: {
-    fontSize: 13,
+    fontSize: 12.5,
     fontWeight: "600",
     color: colors.textMuted,
   },
   chipTextSelected: {
+    color: "#FFFFFF",
+  },
+  filterTriggerBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: radius.pill,
+    backgroundColor: colors.primary50,
+    borderWidth: 1,
+    borderColor: colors.primary + "40",
+  },
+  filterTriggerBtnActive: {
+    backgroundColor: colors.primary,
+    borderColor: colors.primary,
+  },
+  filterTriggerText: {
+    fontSize: 12.5,
+    fontWeight: "700",
+    color: colors.primaryDark,
+  },
+  filterTriggerTextActive: {
+    color: "#FFFFFF",
+  },
+  filterCountBadge: {
+    minWidth: 18,
+    height: 18,
+    borderRadius: 9,
+    backgroundColor: "#FFFFFF",
+    alignItems: "center",
+    justifyContent: "center",
+    paddingHorizontal: 4,
+  },
+  filterCountBadgeText: {
+    fontSize: 10.5,
+    fontWeight: "800",
+    color: colors.primary,
+  },
+  activeSummaryRow: {
+    marginBottom: spacing.xs,
+  },
+  activeSummaryScroll: {
+    paddingHorizontal: spacing.xl,
+    gap: 6,
+    alignItems: "center",
+  },
+  activeSummaryPill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: radius.pill,
+    backgroundColor: colors.primary50,
+    borderWidth: 1,
+    borderColor: colors.primary + "35",
+  },
+  activeSummaryPillText: {
+    fontSize: 11.5,
+    fontWeight: "700",
+    color: colors.primaryDark,
+  },
+  activeResetBtn: {
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+  },
+  activeResetText: {
+    fontSize: 11.5,
+    fontWeight: "700",
+    color: colors.danger,
+  },
+  filterModalHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    marginBottom: spacing.md,
+  },
+  filterModalTitle: {
+    fontSize: 17,
+    fontWeight: "800",
+    color: colors.text,
+  },
+  filterModalCloseIcon: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: "#F3F4F6",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  filterSectionLabel: {
+    fontSize: 11,
+    fontWeight: "800",
+    color: colors.textMuted,
+    letterSpacing: 0.7,
+    marginBottom: spacing.sm,
+  },
+  filterOptionsGrid: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 8,
+  },
+  filterOptionPill: {
+    width: "48%",
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 7,
+    paddingHorizontal: 12,
+    paddingVertical: 11,
+    borderRadius: radius.lg,
+    backgroundColor: "#F8FAFC",
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  filterOptionPillSelected: {
+    backgroundColor: colors.primary,
+    borderColor: colors.primary,
+  },
+  filterOptionText: {
+    fontSize: 12.5,
+    fontWeight: "700",
+    color: colors.text,
+    flex: 1,
+  },
+  filterOptionTextSelected: {
+    color: "#FFFFFF",
+  },
+  filterModalFooter: {
+    flexDirection: "row",
+    gap: spacing.sm,
+    marginTop: spacing.lg,
+    paddingTop: spacing.md,
+    borderTopWidth: 1,
+    borderColor: colors.border,
+  },
+  filterResetBtn: {
+    flex: 1,
+    paddingVertical: 13,
+    borderRadius: radius.pill,
+    borderWidth: 1.5,
+    borderColor: colors.border,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  filterResetBtnText: {
+    fontSize: 14,
+    fontWeight: "700",
+    color: colors.textMuted,
+  },
+  filterApplyBtn: {
+    flex: 2,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+    paddingVertical: 13,
+    borderRadius: radius.pill,
+    backgroundColor: colors.primary,
+  },
+  filterApplyBtnText: {
+    fontSize: 14,
+    fontWeight: "800",
     color: "#FFFFFF",
   },
   inlineBranchSelector: {
